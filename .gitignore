@@ -1,0 +1,33 @@
+# Build Outputs & Staging Directories
+_install/
+echelon_init/_install/
+*.o
+*.pic.o
+*.so.o
+*.d
+*.a
+*.so
+.config_*
+build_qemu/
+
+# Musl Toolchain Forge Output Directories & Logs
+forge_musl/
+echelon_init/forge_musl/
+toolchain/
+deps/
+build/
+forge.log
+*.log
+
+# Toolchain Tarball Downloads
+*.tgz
+*.tar.gz
+*.tar.xz
+*.tar.bz2
+
+# IDE & Tooling Caches
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store

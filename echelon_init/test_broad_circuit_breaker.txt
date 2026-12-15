@@ -1,0 +1,64 @@
+1. Testing the 2-Stage & 4-Stage Fallback Ladders (Solarus C89 Core)
+The Solarus C89 core uses a multi-stage fallback ladder to ensure the system never panics:
+•
+2-Stage Fallback (SUB_S0_NOMINAL → SUB_S2_DEGRADED_FLOOR):
+◦
+Fault Injection: Intentionally corrupt or unmount critical VFS endpoints (/proc, /sys, /dev/null).
+◦
+Expected Behavior: Bypasses soft quarantine and drops immediately to SUB_S2_DEGRADED_FLOOR, launching a zero-heap emergency shell before kernel panic can occur.
+•
+4-Stage Fallback Ladder:
+◦
+Stage 0 (SUB_S0_NOMINAL): Full multi-user boot, Titan DAG service supervisor active, OMNI-SPEECH IPC socket online.
+◦
+Stage 1 (SUB_S1_SOFT_QUARANTINE): Inject a crashing non-critical service (exec=/bin/false). Solarus isolates the failing service while keeping networking and logging active.
+◦
+Stage 2 (SUB_S2_DEGRADED_FLOOR): Inject a daemon supervisor crash (pkill -9 omni_titan). Solarus detects Titan loss, trips the circuit breaker, and maintains pure C89 emergency applet support.
+◦
+Stage 3 (SUB_S3_RESCUE_FLOOR): Inject host memory exhaustion or rootfs corruption. Solarus drops into arch-utils Layer 0 pure C89 emergency rescue shell.
+2. Extended Titan Supervisor Testing (C++20 DAG Engine)
+•
+Cascading Dependency Failure Testing:
+◦
+Scenario: Create a 3-tier dependency chain: Database (A) ← API Service (B) ← Web UI (C).
+◦
+Fault Injection: Abruptly kill Database (A) (kill -9).
+◦
+Expected Behavior: Titan pauses API Service (B) and Web UI (C), attempts to restart Database (A), and only unblocks downstream services once Database (A) signals READY.
+•
+Service Flapping & Exponential Backoff:
+◦
+Scenario: A service crashes repeatedly on startup (exec=/bin/false).
+◦
+Fault Injection: Allow it to restart rapidly.
+◦
+Expected Behavior: Titan detects service flapping (e.g., 5 crashes in 10 seconds), applies exponential restart backoff, and marks the service FAILED without burning CPU cycles.
+•
+Ready Pipe Protocol (READY_FD=3) Verification:
+◦
+Scenario: A service signals readiness via file descriptor 3 (write(3, "READY=1\n", 8)).
+◦
+Fault Injection: Delay the ready signal beyond TimeoutStartSec=10 or write corrupt data to READY_FD.
+◦
+Expected Behavior: Titan times out the service, logs a readiness fault, and triggers dependency isolation.
+•
+IPC Bus Stress & Corrupt Payload Testing (/run/echelon/titan.sock):
+◦
+Scenario: Fire concurrent asynchronous client requests (service start, service stop, service list) from 20 parallel threads.
+◦
+Fault Injection: Send malformed/corrupted binary payloads over the OMNI-SPEECH socket or abruptly close sockets mid-payload.
+◦
+Expected Behavior: Titan's epoll reactor discards malformed packets without dropping client connections or leaking file descriptors.
+3. Signal Handling & Process Reaping
+•
+Zombie Reaping (SIGCHLD Storm):
+◦
+Fault Injection: Spawn 1,000 short-lived child processes that exit immediately (/bin/true).
+◦
+Expected Behavior: Solarus's non-blocking waitpid(-1, &status, WNOHANG) loop reaps every child without leaving zombie processes (<defunct>) or starving the event loop.
+•
+Signal Interruption Storm:
+◦
+Fault Injection: Send a random sequence of SIGINT, SIGTERM, SIGHUP, and SIGUSR1 while services are starting up.
+◦
+Expected Behavior: Solarus queues signals safely via signalfd / atomic flags, completes in-flight state transitions, and performs an orderly shutdown.
