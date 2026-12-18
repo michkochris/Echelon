@@ -51,11 +51,11 @@ extern "C" int omni_pulsar_main(int argc, char **argv) {
             return 1;
         }
 
-        runepkg_raw_fd_ctx_t fd_ctx;
-        runepkg_stream_t file_stream;
+        utility_raw_fd_ctx_t fd_ctx;
+        utility_stream_t file_stream;
         utility_rawmatter_init_fd_stream(&file_stream, &fd_ctx, fd, 1, 0);
 
-        runepkg_tar_opts_t opts;
+        utility_tar_opts_t opts;
         std::memset(&opts, 0, sizeof(opts));
         opts.max_entry_bytes = 1024ULL * 1024ULL * 512ULL; /* 512MB cap per entry */
         opts.max_total_bytes = 1024ULL * 1024ULL * 2048ULL; /* 2GB cumulative cap */
@@ -86,17 +86,17 @@ extern "C" int omni_pulsar_main(int argc, char **argv) {
             return 1;
         }
 
-        runepkg_raw_fd_ctx_t fd_ctx;
-        runepkg_stream_t file_stream;
+        utility_raw_fd_ctx_t fd_ctx;
+        utility_stream_t file_stream;
         utility_rawmatter_init_fd_stream(&file_stream, &fd_ctx, fd, 1, 0);
 
-        runepkg_tar_opts_t opts;
+        utility_tar_opts_t opts;
         std::memset(&opts, 0, sizeof(opts));
 
         utility_matter_status_t st = utility_submatter_create_tar(src_dir, &file_stream, &opts);
         utility_rawmatter_close(&file_stream);
 
-        if (st != RUNEPKG_MATTER_OK) {
+        if (st != UTILITY_MATTER_OK) {
             std::cerr << "[Pulsar] error: archive creation failed with status code " << static_cast<int>(st) << "\n";
             return 1;
         }

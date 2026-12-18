@@ -31,7 +31,7 @@ static const char* get_basename(const char *path) {
 
 static int dispatch_nullmatter(int argc, char **argv) {
     const char *prog = get_basename(argv[0]);
-    return runepkg_nullmatter_dispatch(NULL, prog, argc, argv);
+    return utility_nullmatter_dispatch(NULL, prog, argc, argv);
 }
 
 /* =========================================================================
@@ -439,8 +439,8 @@ OMNI_API int omni_dispatch_call(const char *applet_name, int argc, char **argv) 
         return app->main_fn(argc, argv);
     }
 
-    if (runepkg_nullmatter_is_applet(applet_name)) {
-        return runepkg_nullmatter_dispatch(NULL, applet_name, argc, argv);
+    if (utility_nullmatter_is_applet(applet_name)) {
+        return utility_nullmatter_dispatch(NULL, applet_name, argc, argv);
     }
 
     return -1;

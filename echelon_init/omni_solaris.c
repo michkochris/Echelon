@@ -8,15 +8,13 @@
  * - Language:    ANSI C89 (Zero Heap Allocation / malloc-free / zero stdio)
  * - Description: Explicit HFSM (SUPER_ACTIVE_CYCLE / SUPER_FALLBACK_LADDER /
  *                SUPER_SHUTDOWN) driven by omni_event_loop (signalfd + epoll),
- *                omni_spawn child hygiene, idempotent st_dev VFS mounting,
- *                non-blocking S1 quarantine backoff, S2 getty flap breaker,
- *                SA_ONSTACK synchronous fault trap, zero-heap SYS_getdents64
- *                coldplug, netlink hotplug, 16-byte CRC32 heartbeat,
- *                OMNI-SPEECH bridge routing, and omniash Stage 3 handoff.
+ *                omni_spawn child hygiene, zero-heap SYS_getdents64 coldplug,
+ *                netlink hotplug, 16-byte CRC32 heartbeat, OMNI-SPEECH bridge
+ *                routing, and omniash Stage 3 handoff.
  *
  * Author / Maintainer: Christopher Michael Michko <michkochris@gmail.com> & Gemini AI Architect
  * License: GNU General Public License v3.0 (GPLv3)
- * GPLv3 is the platinum shield of open source software and freedom—turning code
+ * 🛡️ GPLv3 is the platinum shield of open source software and freedom—turning code
  * into a permanent public asset that protects builders and users from patent warfare
  * and locked-down hardware.
  ******************************************************************************/
@@ -50,7 +48,7 @@
  *
  *   3. STRICT ANSI C89 COMPLIANCE:
  *      - Write pure ISO C89 (`-std=c89 -pedantic`). No C99/C11 VLAs, no mixed
- *        declarations and code, no C++ comments, and no compiler-only
+ *        declarations and code, no C++ comments (`//`), and no compiler-only
  *        extensions unless guarded behind portable macros.
  *
  *   4. NEVER BLOCK THE `signalfd` + `epoll` EVENT PUMP:
@@ -65,26 +63,83 @@
  *        bricks boot and destroys fault isolation.
  *
  *   6. NEVER BYPASS THE HFSM OR ADD SCATTERED BOOLEAN FLAGS:
- *      - All lifecycle transitions flow through the Hierarchical Finite State
- *        Machine (`SUPER_ACTIVE_CYCLE`, `SUPER_FALLBACK_LADDER`,
+ *      - Do NOT add ad-hoc `if (is_booted && !in_rescue)` spaghetti flags.
+ *      - All lifecycle transitions must flow through the Hierarchical Finite
+ *        State Machine (`SUPER_ACTIVE_CYCLE`, `SUPER_FALLBACK_LADDER`,
  *        `SUPER_SHUTDOWN`) with explicit `EV_ENTER` / `EV_EXIT` hooks and
  *        parent event bubbling.
  *
- *   7. ENFORCE FD, MOUNT & SIGNAL HYGIENE:
- *      - Never stack VFS mounts (`devpts`, `proc`, `sysfs`, `tmpfs`); always
- *        verify `st_dev` against parent and never mutate host `/` mounts when
- *        running outside PID 1.
- *      - Never block synchronous fault signals (`SIGSEGV`, `SIGILL`, `SIGFPE`,
- *        `SIGBUS`) in `signalfd`; trap them via `SA_ONSTACK` `sigaction()`.
+ *   7. ENFORCE FD & SIGNAL HYGIENE ACROSS `execve()`:
+ *      - Any child process launched from PID 1 MUST go through `omni_spawn_exec()`
+ *        so leaked descriptors are closed (`close_range` / `/proc/self/fd`),
+ *        `SIGPIPE` is restored to `SIG_DFL`, and blocked signal masks are
+ *        cleared before `execve()`.
  *
  *   8. NEVER SILENTLY SWALLOW RECOVERY ESCALATIONS:
- *      - Transient faults recycle through `SUB_S0_NOMINAL` <->
- *        `SUB_S1_SOFT_QUARANTINE` with non-blocking cooldown backoff.
- *      - 5 Titan faults within `30000ms` trip the circuit breaker into
- *        `SUPER_FALLBACK_LADDER` (`S2` getty with flap breaker -> `S3`
- *        `omniash` rescue trap -> `S4` `MS_REMOUNT | MS_RDONLY` survival halt).
+ *      - Transient faults recycle through `SUB_S0_NOMINAL` <-> `SUB_S1_SOFT_QUARANTINE`.
+ *      - 5 faults within `30000ms` MUST trip the circuit breaker into
+ *        `SUPER_FALLBACK_LADDER` (`S2` getty -> `S3` `omniash` rescue trap ->
+ *        `S4` `MS_REMOUNT | MS_RDONLY` survival halt) so the operator always
+ *        retains a deterministic recovery path.
  * ============================================================================ */
-/* stamp proof of gemini neon 4 patch for continuous mounting of embedded device mount points, ready for removal once proven */
+
+/* ============================================================================
+ * [SECTION 2: HISTORICAL LINEAGE & ARCHITECTURAL SIGNIFICANCE]
+ * ============================================================================
+ *
+ * HISTORICAL CONTEXT & LINEAGE — WHY SOLARUS & ECHELON EXIST:
+ *
+ *   1. Bell Labs & The Unix Philosophy (1969–1970s):
+ *      Ken Thompson, Dennis Ritchie, and the Bell Labs team built Unix around
+ *      small, composable primitives, plain file descriptors, and clean process
+ *      hierarchies. When commercial Unix locked source code behind proprietary
+ *      licenses, it proved that core system foundations must remain open,
+ *      inspectable, and owned by the people running the machine.
+ *
+ *   2. Richard Stallman, GNU, & Clean-Room Userlands (1983–1991):
+ *      In 1983, Richard Stallman launched the GNU Project to build a complete,
+ *      free-software Unix-compatible system from scratch. David MacKenzie and
+ *      early GNU contributors created clean-room reimplementations of core
+ *      utilities (`fileutils`, `shellutils`, `textutils` — later merged into
+ *      GNU Coreutils) and `bash`. When Linus Torvalds released the Linux kernel
+ *      in 1991, that clean-room userland brought the kernel to life and later
+ *      enabled builders (from Cross Linux From Scratch to custom distributions)
+ *      to assemble entire operating systems from source.
+ *      Omnivault carries that clean-room GPLv3 tradition forward—without tiny
+ *      embedded feature compromises—uniting full-featured utilities, `omniash`,
+ *      and `libomnivault.so` under a Clang/LLVM LTO, PGO, and BOLT pipeline.
+ *
+ *   3. Sun Microsystems, Solaris SMF, OpenSolaris, & Ian Murdock (1990s–2010):
+ *      Traditional SysV `init` ran sequential shell scripts with little awareness
+ *      of crashed daemons, wedged supervisors, or cascading failures. In Solaris,
+ *      Sun introduced SMF (Service Management Facility), shifting Unix init from
+ *      blind script execution to structured, dependency-aware, self-healing
+ *      supervision that detects faults and restarts or isolates failed services.
+ *      In 2005, Sun open-sourced Solaris as OpenSolaris, and in 2007 Debian
+ *      founder Ian Murdock joined Sun to lead Project Indiana—bridging
+ *      self-healing Solaris systems engineering with a familiar GNU/Linux
+ *      userland and developer experience.
+ *
+ *   4. Why "Solarus" & The Two-Tier Echelon Split:
+ *      Named in homage to that self-healing lineage—while engineered from a
+ *      clean-room Linux From Scratch foundation—Echelon splits responsibility
+ *      into two strict tiers:
+ *        - Tier 1 (`omni_solaris.c` / Solarus / `/INIT`): Pure ANSI C89,
+ *          zero-heap PID 1 metal floor. Owns VFS mounts (`/proc`, `/sys`,
+ *          `/dev`, `/dev/pts`, `/dev/shm`, `/run`), coldplug device discovery,
+ *          `signalfd` + `epoll` event pumping, HFSM state transitions, and the
+ *          2-stage / 4-stage self-healing recovery ladder.
+ *        - Tier 2 (`omni_titan.cc` / Titan / Upper Echelon): C++20 service
+ *          supervisor (`-fno-exceptions -fno-rtti`) connected over the zero-heap
+ *          `OMNI-SPEECH` `SOCK_SEQPACKET` binary IPC bus. Owns service dependency
+ *          graphs, daemon orchestration, and runtime coordination—isolated so
+ *          even a total supervisor crash can be quarantined and restarted by
+ *          Solarus without ever risking PID 1.
+ *
+ *   "The word omni isn't just a prefix anymore—it's the entire reality of the
+ *    architecture." — Christopher Michko
+ * ============================================================================ */
+
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
@@ -94,7 +149,6 @@
 #include <linux/netlink.h>
 #include <net/if.h>
 #include <netinet/in.h>
-#include <setjmp.h>
 #include <signal.h>
 #include <stddef.h>
 #include <string.h>
@@ -121,46 +175,46 @@
 extern int omni_titan_daemon(int ipc_fd, int recover_mode);
 
 /* Timing & circuit-breaker constants (milliseconds) */
-#define ECHELON_HB_MAGIC         0x45434842u /* "ECHB" */
-#define T_BOOT_TIMEOUT_MS        5000L
-#define T_DEADLOCK_MS            3000L
-#define T_STABILITY_DECAY_MS     60000L
-#define T_CRASH_WINDOW_MS        30000L
-#define T_S1_BACKOFF_BASE_MS     1000L
-#define T_S1_BACKOFF_MAX_MS      4000L
-#define T_S2_FLAP_WINDOW_MS      15000L
-#define T_SHUTDOWN_GRACE_MS      1500L
-#define MAX_CRASH_HISTORY        5
-#define MAX_GETTY_FLAPS          5
-#define POLL_TICK_MS             1000
-#define RESCUE_FD_SWEEP_MAX      64
+#define ECHELON_HB_MAGIC       0x45434842u /* "ECHB" */
+#define T_BOOT_TIMEOUT_MS      5000L
+#define T_DEADLOCK_MS          3000L
+#define T_STABILITY_DECAY_MS   60000L
+#define T_CRASH_WINDOW_MS      30000L
+#define MAX_CRASH_HISTORY      5
+#define POLL_TICK_MS           1000
 
 /* Linux VFS magic numbers for statfs(2) verification */
-#define VFS_PROC_MAGIC           0x9fa0L
-#define VFS_SYSFS_MAGIC          0x62656572L
-#define VFS_TMPFS_MAGIC          0x01021994L
-#define VFS_RAMFS_MAGIC          0x858458f6L
-#define VFS_DEVPTS_MAGIC         0x1cd1L
+#define VFS_PROC_MAGIC         0x9fa0L
+#define VFS_SYSFS_MAGIC        0x62656572L
+#define VFS_TMPFS_MAGIC        0x01021994L
 
 /* Coldplug traversal bounds */
-#define COLDPLUG_MAX_DEPTH       16
-#define COLDPLUG_BUF_SIZE        2048
-#define COLDPLUG_PATH_MAX        4096
-#define NL_RCVBUF_CEILING        262144
-#define DT_DIR_LINUX             4
-#define DIRENT64_NAME_OFFSET     19
+#define COLDPLUG_MAX_DEPTH     16
+#define COLDPLUG_BUF_SIZE      2048
+#define COLDPLUG_PATH_MAX      4096
+#define NL_RCVBUF_CEILING      262144
+#define DT_DIR_LINUX           4
 
 /* Stage 3 omniash exit-code handoff protocol */
-#define RESCUE_EXIT_RETRY_S1     0
-#define RESCUE_EXIT_COLDPLUG     10
-#define RESCUE_EXIT_STAY_S2      20
-#define RESCUE_EXIT_REBOOT       30
-#define RESCUE_EXIT_MISSING      127
+#define RESCUE_EXIT_RETRY_S1   0
+#define RESCUE_EXIT_COLDPLUG   10
+#define RESCUE_EXIT_STAY_S2    20
+#define RESCUE_EXIT_REBOOT     30
+#define RESCUE_EXIT_MISSING    127
 
 /* epoll watch tags */
-#define WATCH_TAG_TITAN_IPC      1u
-#define WATCH_TAG_NETLINK        2u
-#define WATCH_TAG_SPEECH_BUS     3u
+#define WATCH_TAG_TITAN_IPC    1u
+#define WATCH_TAG_NETLINK      2u
+#define WATCH_TAG_SPEECH_BUS   3u
+
+/* C89-strict ABI layout for SYS_getdents64 */
+struct linux_dirent64_c89 {
+    unsigned char  d_ino[8];
+    unsigned char  d_off[8];
+    unsigned short d_reclen;
+    unsigned char  d_type;
+    char           d_name[1];
+};
 
 struct coldplug_frame {
     int           fd;
@@ -219,12 +273,8 @@ struct solaris_hfsm {
     long            now_ms;
     long            last_hb_ms;
     long            state_enter_ms;
-    int             respawn_pending;
-    long            respawn_at_ms;
     int             hb_boot_acked;
     unsigned int    last_seq;
-    long            s2_window_start_ms;
-    int             s2_flap_count;
     const char     *fault_reason;
     int             fault_errno;
     int             shutdown_mode; /* 1 = poweroff, 2 = reboot */
@@ -232,8 +282,7 @@ struct solaris_hfsm {
     int             sig_fd;
 };
 
-/* Static BSS state & buffers (Zero Heap Invariant [INV-02]) */
-static struct solaris_hfsm   g_sm;
+/* Static BSS buffers (Zero Heap Invariant [INV-02]) */
 static unsigned char         g_alt_stack[16384];
 static struct coldplug_frame g_cp_stack[COLDPLUG_MAX_DEPTH];
 static char                  g_cp_path[COLDPLUG_PATH_MAX];
@@ -242,12 +291,6 @@ static char                  g_env_reason[128];
 static char                  g_env_errno[64];
 static omni_ctx_t            g_speech_ctx;
 
-/* Synchronous fatal-fault recovery trap state (SA_ONSTACK) */
-static sigjmp_buf             g_fatal_jmp;
-static volatile sig_atomic_t  g_fatal_jmp_armed   = 0;
-static volatile sig_atomic_t  g_fatal_signo       = 0;
-static volatile sig_atomic_t  g_fatal_fault_count = 0;
-
 /* Supervised process & kernel interface tracking */
 static pid_t g_titan_pid   = -1;
 static int   g_titan_ipc   = -1;
@@ -255,7 +298,6 @@ static pid_t g_getty_pid   = -1;
 static pid_t g_rescue_pid  = -1;
 static int   g_watchdog_fd = -1;
 static int   g_netlink_fd  = -1;
-static int   g_vfs_logged  = 0;
 
 /* Monotonic crash ring buffer for 5-in-30s circuit breaker */
 static long g_crash_ring[MAX_CRASH_HISTORY];
@@ -270,7 +312,7 @@ static void hfsm_dispatch(struct solaris_hfsm *sm, enum hfsm_event ev, int arg);
 static void sync_bus_watch(struct solaris_hfsm *sm);
 
 /* -------------------------------------------------------------------------- */
-/* Zero-heap I/O, formatting, time, sleep, and CRC32 helpers                  */
+/* Zero-heap I/O, formatting, time, and CRC32 helpers                         */
 /* -------------------------------------------------------------------------- */
 
 static void write_str(int fd, const char *s) {
@@ -285,15 +327,6 @@ static void write_str(int fd, const char *s) {
     (void)unused;
 }
 
-static size_t bounded_strlen(const char *s, size_t max_len) {
-    size_t n;
-    n = 0u;
-    while (n < max_len && s[n] != '\0') {
-        n++;
-    }
-    return n;
-}
-
 static size_t int_to_str(int val, char *out, size_t out_size) {
     char tmp[16];
     int i;
@@ -301,8 +334,8 @@ static size_t int_to_str(int val, char *out, size_t out_size) {
     unsigned int uval;
     size_t len;
 
-    if (out_size < 2u) {
-        return 0u;
+    if (out_size < 2) {
+        return 0;
     }
     i = 15;
     tmp[i] = '\0';
@@ -328,7 +361,7 @@ static size_t int_to_str(int val, char *out, size_t out_size) {
 
     len = strlen(&tmp[i]);
     if (len >= out_size) {
-        len = out_size - 1u;
+        len = out_size - 1;
     }
     memcpy(out, &tmp[i], len);
     out[len] = '\0';
@@ -349,26 +382,16 @@ static long monotonic_ms(void) {
     return (long)(ts.tv_sec * 1000L + ts.tv_nsec / 1000000L);
 }
 
-static void sleep_ms_brief(long ms) {
-    struct timespec req;
-    if (ms <= 0L) {
-        return;
-    }
-    req.tv_sec  = (time_t)(ms / 1000L);
-    req.tv_nsec = (long)((ms % 1000L) * 1000000L);
-    (void)nanosleep(&req, NULL);
-}
-
 static unsigned int crc32_compute(const unsigned char *data, size_t len) {
     unsigned int crc;
     size_t i;
     int b;
 
     crc = 0xFFFFFFFFu;
-    for (i = 0u; i < len; i++) {
+    for (i = 0; i < len; i++) {
         crc ^= (unsigned int)data[i];
         for (b = 0; b < 8; b++) {
-            if ((crc & 1u) != 0u) {
+            if (crc & 1u) {
                 crc = (crc >> 1) ^ 0xEDB88320u;
             } else {
                 crc >>= 1;
@@ -384,7 +407,7 @@ static void pet_watchdog(void) {
 
     if (g_watchdog_fd >= 0) {
         keepalive = '1';
-        unused = write(g_watchdog_fd, &keepalive, 1u);
+        unused = write(g_watchdog_fd, &keepalive, 1);
         (void)unused;
     }
 }
@@ -395,68 +418,8 @@ static void open_watchdog(void) {
     }
 }
 
-static void disarm_and_close_watchdog(void) {
-    char magic_close;
-    ssize_t unused;
-
-    if (g_watchdog_fd >= 0) {
-        magic_close = 'V';
-        unused = write(g_watchdog_fd, &magic_close, 1u);
-        (void)unused;
-        close(g_watchdog_fd);
-        g_watchdog_fd = -1;
-    }
-}
-
 /* -------------------------------------------------------------------------- */
-/* Synchronous Hardware Fault Handler (SA_ONSTACK — Never Blocked in signalfd)*/
-/* -------------------------------------------------------------------------- */
-
-static void solaris_fatal_sig_handler(int signo) {
-    static const char msg_trap[] =
-        "\n[Echelon /INIT] FATAL synchronous signal trapped on altstack! Escalating...\n";
-    static const char msg_double[] =
-        "\n[Echelon /INIT] DOUBLE FAULT in PID 1! Remounting / read-only and halting.\n";
-    ssize_t unused;
-
-    g_fatal_signo = (sig_atomic_t)signo;
-    g_fatal_fault_count++;
-
-    if (g_fatal_jmp_armed && g_fatal_fault_count <= 2) {
-        unused = write(2, msg_trap, sizeof(msg_trap) - 1u);
-        (void)unused;
-        siglongjmp(g_fatal_jmp, 1);
-    }
-
-    unused = write(2, msg_double, sizeof(msg_double) - 1u);
-    (void)unused;
-    if (g_sm.is_pid1) {
-        sync();
-        mount(NULL, "/", NULL, MS_REMOUNT | MS_RDONLY, NULL);
-        for (;;) {
-            pause();
-        }
-    }
-    _exit(128 + (signo & 0x7f));
-}
-
-static void install_sync_fault_handlers(void) {
-    struct sigaction sa;
-    const int sync_sigs[4] = { SIGSEGV, SIGILL, SIGFPE, SIGBUS };
-    size_t i;
-
-    memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = solaris_fatal_sig_handler;
-    sa.sa_flags   = SA_ONSTACK | SA_NODEFER;
-    sigemptyset(&sa.sa_mask);
-
-    for (i = 0u; i < (sizeof(sync_sigs) / sizeof(sync_sigs[0])); i++) {
-        sigaction(sync_sigs[i], &sa, NULL);
-    }
-}
-
-/* -------------------------------------------------------------------------- */
-/* Phase II: Idempotent VFS Priming & Verification (st_dev + statfs)          */
+/* Phase II: VFS Priming & Verification                                       */
 /* -------------------------------------------------------------------------- */
 
 static void write_solaris_banner(void) {
@@ -488,7 +451,7 @@ static void write_solaris_banner(void) {
     write_str(1, c_hi);
     write_str(1, "│     │/");
     write_str(1, c_rst);
-    write_str(1, "    Clang/GCC LTO // Self-Healing HFSM\n");
+    write_str(1, "    Clang LTO / PGO / BOLT\n");
 
     write_str(1, c_hi);
     write_str(1, "└─────┘");
@@ -504,19 +467,19 @@ static void log_mount_progress(const char *target, int status) {
     size_t target_col;
     size_t i;
 
-    target_col = 38u;
+    target_col = 38;
 
     write_str(1, "  ");
     write_str(1, c_arrow);
     write_str(1, " Mounting ");
     write_str(1, c_bold);
-    write_str(1, target != NULL ? target : "");
+    write_str(1, target ? target : "");
     write_str(1, c_rst);
     write_str(1, " ");
 
-    len = 15u + (target != NULL ? strlen(target) : 0u);
+    len = 15 + (target ? strlen(target) : 0);
     if (len < target_col) {
-        for (i = 0u; i < (target_col - len); i++) {
+        for (i = 0; i < (target_col - len); i++) {
             write_str(1, ".");
         }
     }
@@ -526,72 +489,41 @@ static void log_mount_progress(const char *target, int status) {
         write_str(1, "\033[1;32m[  OK  ]\033[0m\n");
     } else if (status == 1) {
         write_str(1, "\033[1;34m[MOUNTED]\033[0m\n");
-    } else if (status == 2) {
-        write_str(1, "\033[1;33m[SKIPPED]\033[0m\n");
     } else {
         write_str(1, "\033[1;31m[FAILED ]\033[0m\n");
     }
 }
 
-/* Zero-heap mountpoint check: compares st_dev of target against parent.
- * Prevents stacking newinstance devpts AND prevents false positives when /
- * itself is a tmpfs initramfs. */
-static int solaris_is_mounted(const char *target, const char *parent) {
-    struct stat st_tgt;
-    struct stat st_par;
-
-    if (stat(target, &st_tgt) != 0) {
-        return 0;
-    }
-    if (stat(parent, &st_par) != 0) {
-        return 0;
-    }
-    return (st_tgt.st_dev != st_par.st_dev) ? 1 : 0;
-}
+static int g_vfs_logged = 0;
 
 static int mount_if_needed(const char *src, const char *target,
-                           const char *parent, const char *fstype,
-                           unsigned long flags, const char *data,
-                           long expected_magic, int is_pid1) {
+                           const char *fstype, unsigned long flags,
+                           const char *data, long expected_magic) {
     struct statfs sfs;
-    int already_mounted;
     int status;
     int res;
 
     status = 0;
     res = 0;
-    already_mounted = solaris_is_mounted(target, parent);
 
-    if (already_mounted) {
-        if (expected_magic == 0L) {
+    if (expected_magic != 0L && statfs(target, &sfs) == 0) {
+        if ((long)sfs.f_type == expected_magic) {
             status = 1;
-        } else if (statfs(target, &sfs) == 0) {
-            long ftype;
-            ftype = (long)sfs.f_type;
-            if (ftype == expected_magic ||
-                (expected_magic == VFS_TMPFS_MAGIC && ftype == VFS_RAMFS_MAGIC)) {
-                status = 1;
-            }
+            res = 0;
         }
     }
 
     if (status == 0) {
-        if (!is_pid1) {
-            /* Never mutate live host mounts in non-PID 1 test mode */
-            status = 2;
-            res = 0;
-        } else if (mount(src, target, fstype, flags, data) < 0) {
-            if (errno == EBUSY) {
-                status = 1;
-                res = 0;
-            } else {
+        if (mount(src, target, fstype, flags, data) < 0) {
+            if (errno != EBUSY) {
                 status = -1;
                 res = -1;
                 write_str(2, "[Echelon /INIT] Warning: mount failed for ");
                 write_str(2, target);
-                write_str(2, " (errno=");
-                write_int(2, errno);
-                write_str(2, ")\n");
+                write_str(2, "\n");
+            } else {
+                status = 1;
+                res = 0;
             }
         } else {
             status = 0;
@@ -609,71 +541,47 @@ static int verify_and_mount_vfs(int is_pid1) {
     int failures;
     failures = 0;
 
-    if (mount_if_needed("proc", "/proc", "/", "proc",
+    if (mount_if_needed("proc", "/proc", "proc",
                         MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL,
-                        VFS_PROC_MAGIC, is_pid1) < 0 && is_pid1) {
+                        VFS_PROC_MAGIC) < 0 && is_pid1) {
         failures++;
     }
-    if (mount_if_needed("sysfs", "/sys", "/", "sysfs",
+    if (mount_if_needed("sysfs", "/sys", "sysfs",
                         MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL,
-                        VFS_SYSFS_MAGIC, is_pid1) < 0 && is_pid1) {
+                        VFS_SYSFS_MAGIC) < 0 && is_pid1) {
         failures++;
     }
-    if (mount_if_needed("devtmpfs", "/dev", "/", "devtmpfs",
+    if (mount_if_needed("devtmpfs", "/dev", "devtmpfs",
                         MS_NOSUID, "mode=0755",
-                        VFS_TMPFS_MAGIC, is_pid1) < 0 && is_pid1) {
+                        VFS_TMPFS_MAGIC) < 0 && is_pid1) {
         failures++;
     }
 
-    if (is_pid1) {
-        mkdir("/dev/pts", 0755);
-        mkdir("/dev/shm", 01777);
-    }
+    mkdir("/dev/pts", 0755);
+    mkdir("/dev/shm", 01777);
+    mount_if_needed("devpts", "/dev/pts", "devpts", 0, "gid=5,mode=0620", 0L);
+    mount_if_needed("tmpfs", "/dev/shm", "tmpfs", MS_NOSUID | MS_NODEV, NULL, VFS_TMPFS_MAGIC);
 
-    mount_if_needed("devpts", "/dev/pts", "/dev", "devpts",
-                    MS_NOSUID | MS_NOEXEC, "gid=5,mode=0620",
-                    VFS_DEVPTS_MAGIC, is_pid1);
-    mount_if_needed("tmpfs", "/dev/shm", "/dev", "tmpfs",
-                    MS_NOSUID | MS_NODEV, NULL,
-                    VFS_TMPFS_MAGIC, is_pid1);
-
-    if (mount_if_needed("tmpfs", "/run", "/", "tmpfs",
+    if (mount_if_needed("tmpfs", "/run", "tmpfs",
                         MS_NOSUID | MS_NODEV, "mode=0755",
-                        VFS_TMPFS_MAGIC, is_pid1) < 0 && is_pid1) {
+                        VFS_TMPFS_MAGIC) < 0 && is_pid1) {
         failures++;
     }
 
-    if (is_pid1) {
-        if (!g_vfs_logged) {
-            if (mkdir("/run/echelon", 0755) == 0) {
-                log_mount_progress("/run/echelon", 0);
-            } else if (errno == EEXIST) {
-                log_mount_progress("/run/echelon", 1);
-            } else {
-                log_mount_progress("/run/echelon", -1);
-            }
-            g_vfs_logged = 1;
+    if (!g_vfs_logged) {
+        if (mkdir("/run/echelon", 0755) == 0) {
+            log_mount_progress("/run/echelon", 0);
+        } else if (errno == EEXIST) {
+            log_mount_progress("/run/echelon", 1);
         } else {
-            mkdir("/run/echelon", 0755);
+            log_mount_progress("/run/echelon", -1);
         }
-    } else if (!g_vfs_logged) {
-        log_mount_progress("/run/echelon", 2);
         g_vfs_logged = 1;
+    } else {
+        mkdir("/run/echelon", 0755);
     }
 
     return (failures == 0) ? 0 : -1;
-}
-
-static void repair_core_device_nodes(int is_pid1) {
-    if (!is_pid1) {
-        return;
-    }
-    chmod("/dev/null", 0666);
-    chmod("/dev/zero", 0666);
-    chmod("/dev/console", 0600);
-    if (symlink("/proc/self/fd", "/dev/fd") < 0 && errno != EEXIST) {
-        /* Non-fatal if /dev is read-only or symlink already present */
-    }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -721,7 +629,7 @@ static void drain_netlink_uevents(void) {
     }
 
     for (;;) {
-        n = recv(g_netlink_fd, g_nl_buf, sizeof(g_nl_buf) - 1u, MSG_DONTWAIT);
+        n = recv(g_netlink_fd, g_nl_buf, sizeof(g_nl_buf) - 1, MSG_DONTWAIT);
         if (n <= 0) {
             break;
         }
@@ -735,7 +643,7 @@ static void trigger_uevent_file(const char *path) {
 
     fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd >= 0) {
-        unused = write(fd, "add\n", 4u);
+        unused = write(fd, "add\n", 4);
         (void)unused;
         close(fd);
     }
@@ -763,10 +671,8 @@ static void coldplug_enumerate_devices(int is_pid1) {
 
     while (depth >= 0) {
         struct coldplug_frame *fr;
-        unsigned short reclen;
-        unsigned char d_type;
+        struct linux_dirent64_c89 *ent;
         const char *name;
-        size_t max_name;
         size_t name_len;
         size_t new_len;
 
@@ -775,7 +681,7 @@ static void coldplug_enumerate_devices(int is_pid1) {
         if (fr->buf_pos >= fr->buf_len) {
             long nread;
             nread = syscall(SYS_getdents64, fr->fd, fr->buf, sizeof(fr->buf));
-            if (nread <= 0L) {
+            if (nread <= 0) {
                 close(fr->fd);
                 depth--;
                 if (depth >= 0) {
@@ -787,43 +693,26 @@ static void coldplug_enumerate_devices(int is_pid1) {
             fr->buf_len = (int)nread;
         }
 
-        if (fr->buf_pos + DIRENT64_NAME_OFFSET >= fr->buf_len) {
-            fr->buf_pos = fr->buf_len;
-            continue;
-        }
+        ent = (struct linux_dirent64_c89 *)(fr->buf + fr->buf_pos);
+        fr->buf_pos += (int)ent->d_reclen;
+        name = ent->d_name;
 
-        /* Strict-aliasing-safe decode of linux_dirent64 header fields */
-        memcpy(&reclen, fr->buf + fr->buf_pos + 16, sizeof(reclen));
-        d_type = fr->buf[fr->buf_pos + 18];
-
-        if (reclen < (unsigned short)(DIRENT64_NAME_OFFSET + 1) ||
-            fr->buf_pos + (int)reclen > fr->buf_len) {
-            fr->buf_pos = fr->buf_len;
-            continue;
-        }
-
-        name = (const char *)(fr->buf + fr->buf_pos + DIRENT64_NAME_OFFSET);
-        max_name = (size_t)reclen - (size_t)DIRENT64_NAME_OFFSET;
-        fr->buf_pos += (int)reclen;
-
-        name_len = bounded_strlen(name, max_name);
-        if (name_len == 0u || name_len == max_name) {
-            continue;
-        }
         if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) {
             continue;
         }
-        if (fr->path_len + 1u + name_len + 1u >= (size_t)COLDPLUG_PATH_MAX) {
+
+        name_len = strlen(name);
+        if (fr->path_len + 1 + name_len + 1 >= COLDPLUG_PATH_MAX) {
             continue;
         }
 
         g_cp_path[fr->path_len] = '/';
-        memcpy(g_cp_path + fr->path_len + 1u, name, name_len + 1u);
-        new_len = fr->path_len + 1u + name_len;
+        memcpy(g_cp_path + fr->path_len + 1, name, name_len + 1);
+        new_len = fr->path_len + 1 + name_len;
 
         if (strcmp(name, "uevent") == 0) {
             trigger_uevent_file(g_cp_path);
-        } else if (d_type == DT_DIR_LINUX && (depth + 1) < COLDPLUG_MAX_DEPTH) {
+        } else if (ent->d_type == DT_DIR_LINUX && (depth + 1) < COLDPLUG_MAX_DEPTH) {
             int sub_fd;
             sub_fd = open(g_cp_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
             if (sub_fd >= 0) {
@@ -840,7 +729,10 @@ static void coldplug_enumerate_devices(int is_pid1) {
     }
 
     drain_netlink_uevents();
-    repair_core_device_nodes(is_pid1);
+    chmod("/dev/null", 0666);
+    chmod("/dev/zero", 0666);
+    chmod("/dev/console", 0600);
+    symlink("/proc/self/fd", "/dev/fd");
 }
 
 /* -------------------------------------------------------------------------- */
@@ -980,7 +872,7 @@ static void speech_drain_and_route(struct solaris_hfsm *sm) {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Crash-loop circuit breaker (5 crashes within 30s) & S1 Backoff             */
+/* Crash-loop circuit breaker (5 crashes within 30s)                          */
 /* -------------------------------------------------------------------------- */
 
 static void crash_ring_clear(void) {
@@ -1011,51 +903,9 @@ static int crash_ring_record_and_check(long now_ms) {
     return (span_ms <= T_CRASH_WINDOW_MS) ? 1 : 0;
 }
 
-static long compute_s1_backoff_ms(void) {
-    long delay;
-    int shift;
-
-    if (g_crash_count <= 0) {
-        return 0L;
-    }
-    shift = g_crash_count - 1;
-    if (shift > 3) {
-        shift = 3;
-    }
-    delay = T_S1_BACKOFF_BASE_MS << shift;
-    if (delay > T_S1_BACKOFF_MAX_MS) {
-        delay = T_S1_BACKOFF_MAX_MS;
-    }
-    return delay;
-}
-
 /* -------------------------------------------------------------------------- */
-/* Process & hardware helpers (Non-blocking bounded reaping)                  */
+/* Process & hardware helpers                                                 */
 /* -------------------------------------------------------------------------- */
-
-static void bounded_reap_pid(pid_t *pid_slot, long max_wait_ms) {
-    long waited;
-    pid_t target;
-
-    if (pid_slot == NULL || *pid_slot <= 0) {
-        return;
-    }
-
-    target = *pid_slot;
-    waited = 0L;
-    while (waited <= max_wait_ms) {
-        pid_t r;
-        r = waitpid(target, NULL, WNOHANG);
-        if (r == target || (r < 0 && errno == ECHILD)) {
-            *pid_slot = -1;
-            return;
-        }
-        sleep_ms_brief(5L);
-        waited += 5L;
-    }
-    /* Still uninterruptible (e.g. D-state): detach slot so SIGCHLD reaps async */
-    *pid_slot = -1;
-}
 
 static void kill_titan_group(struct solaris_hfsm *sm) {
     if (g_titan_ipc >= 0) {
@@ -1067,22 +917,8 @@ static void kill_titan_group(struct solaris_hfsm *sm) {
     }
     if (g_titan_pid > 0) {
         kill(-g_titan_pid, SIGKILL);
-        kill(g_titan_pid, SIGKILL);
-        bounded_reap_pid(&g_titan_pid, 50L);
-    }
-}
-
-static void stop_child_clean(pid_t *pid_slot) {
-    if (pid_slot == NULL || *pid_slot <= 0) {
-        return;
-    }
-    kill(-(*pid_slot), SIGTERM);
-    kill(*pid_slot, SIGTERM);
-    bounded_reap_pid(pid_slot, 100L);
-    if (*pid_slot > 0) {
-        kill(-(*pid_slot), SIGKILL);
-        kill(*pid_slot, SIGKILL);
-        bounded_reap_pid(pid_slot, 50L);
+        waitpid(g_titan_pid, NULL, 0);
+        g_titan_pid = -1;
     }
 }
 
@@ -1111,11 +947,10 @@ static int spawn_upper_echelon(struct solaris_hfsm *sm, int recover_mode) {
 
     if (pid == 0) {
         sigset_t empty_mask;
-        struct sigaction dfl_sa;
 
         close(sv[0]);
-        if (g_watchdog_fd >= 0)   close(g_watchdog_fd);
-        if (g_netlink_fd >= 0)    close(g_netlink_fd);
+        if (g_watchdog_fd >= 0) close(g_watchdog_fd);
+        if (g_netlink_fd >= 0)  close(g_netlink_fd);
         if (g_speech_ctx.fd >= 0) close(g_speech_ctx.fd);
         if (sm != NULL) {
             omni_loop_fini(sm->epoll_fd, sm->sig_fd);
@@ -1123,24 +958,12 @@ static int spawn_upper_echelon(struct solaris_hfsm *sm, int recover_mode) {
 
         setpgid(0, 0);
 
-        /* Restore default synchronous fault handlers inside Titan child */
-        memset(&dfl_sa, 0, sizeof(dfl_sa));
-        dfl_sa.sa_handler = SIG_DFL;
-        sigemptyset(&dfl_sa.sa_mask);
-        sigaction(SIGSEGV, &dfl_sa, NULL);
-        sigaction(SIGILL,  &dfl_sa, NULL);
-        sigaction(SIGFPE,  &dfl_sa, NULL);
-        sigaction(SIGBUS,  &dfl_sa, NULL);
-        signal(SIGPIPE, SIG_DFL);
-
         sigemptyset(&empty_mask);
         sigprocmask(SIG_SETMASK, &empty_mask, NULL);
 
         _exit(omni_titan_daemon(sv[1], recover_mode));
     }
 
-    /* Race-free pgid setup in parent as well */
-    (void)setpgid(pid, pid);
     close(sv[1]);
     g_titan_pid = pid;
     g_titan_ipc = sv[0];
@@ -1155,7 +978,7 @@ static int spawn_upper_echelon(struct solaris_hfsm *sm, int recover_mode) {
 static void bring_up_loopback(void) {
     int sock;
     struct ifreq ifr;
-    struct sockaddr_in saddr;
+    struct sockaddr_in *sin;
 
     sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (sock < 0) {
@@ -1165,11 +988,9 @@ static void bring_up_loopback(void) {
     memset(&ifr, 0, sizeof(ifr));
     strncpy(ifr.ifr_name, "lo", IFNAMSIZ - 1);
 
-    /* Strict-aliasing-safe population of ifr_addr */
-    memset(&saddr, 0, sizeof(saddr));
-    saddr.sin_family = AF_INET;
-    saddr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    memcpy(&ifr.ifr_addr, &saddr, sizeof(saddr));
+    sin = (struct sockaddr_in *)&ifr.ifr_addr;
+    sin->sin_family = AF_INET;
+    sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     ioctl(sock, SIOCSIFADDR, &ifr);
 
     if (ioctl(sock, SIOCGIFFLAGS, &ifr) == 0) {
@@ -1217,9 +1038,7 @@ static void reset_console_termios(int fd) {
     }
 }
 
-static pid_t spawn_rescue_shell(struct solaris_hfsm *sm,
-                                const char *reason,
-                                int err_code) {
+static pid_t spawn_rescue_shell(const char *reason, int err_code) {
     pid_t pid;
     int cfd;
     char *argv_ash[2];
@@ -1235,8 +1054,8 @@ static pid_t spawn_rescue_shell(struct solaris_hfsm *sm,
     strcpy(g_env_reason, "ECHELON_FAULT_REASON=");
     rlen = strlen(g_env_reason);
     if (reason != NULL) {
-        strncpy(g_env_reason + rlen, reason, sizeof(g_env_reason) - rlen - 1u);
-        g_env_reason[sizeof(g_env_reason) - 1u] = '\0';
+        strncpy(g_env_reason + rlen, reason, sizeof(g_env_reason) - rlen - 1);
+        g_env_reason[sizeof(g_env_reason) - 1] = '\0';
     }
 
     strcpy(g_env_errno, "ECHELON_FAULT_ERRNO=");
@@ -1248,16 +1067,14 @@ static pid_t spawn_rescue_shell(struct solaris_hfsm *sm,
     envp[2] = g_env_errno;
     envp[3] = NULL;
 
-    if (sm != NULL && sm->is_pid1) {
-        cfd = open("/dev/console", O_RDWR | O_CLOEXEC);
-        if (cfd >= 0) {
-            reset_console_termios(cfd);
-            close(cfd);
-        }
+    cfd = open("/dev/console", O_RDWR | O_CLOEXEC);
+    if (cfd >= 0) {
+        reset_console_termios(cfd);
+        close(cfd);
     }
 
     write_str(2, "\n[Echelon /INIT] STAGE 3 RESCUE TRAP: ");
-    write_str(2, reason != NULL ? reason : "unknown");
+    write_str(2, reason ? reason : "unknown");
     write_str(2, " (errno=");
     write_int(2, err_code);
     write_str(2, ")\n");
@@ -1268,40 +1085,21 @@ static pid_t spawn_rescue_shell(struct solaris_hfsm *sm,
     }
     if (pid == 0) {
         sigset_t empty_mask;
-        struct sigaction dfl_sa;
-        int fd_idx;
-
-        if (sm != NULL) {
-            omni_loop_fini(sm->epoll_fd, sm->sig_fd);
-        }
-        for (fd_idx = 3; fd_idx < RESCUE_FD_SWEEP_MAX; fd_idx++) {
-            close(fd_idx);
-        }
+        int tty;
 
         setsid();
-        if (sm != NULL && sm->is_pid1) {
-            int tty;
-            tty = open("/dev/console", O_RDWR);
-            if (tty >= 0) {
-                ioctl(tty, TIOCSCTTY, 1);
-                dup2(tty, 0);
-                dup2(tty, 1);
-                dup2(tty, 2);
-                if (tty > 2) {
-                    close(tty);
-                }
+        tty = open("/dev/console", O_RDWR);
+        if (tty >= 0) {
+            ioctl(tty, TIOCSCTTY, 1);
+            dup2(tty, 0);
+            dup2(tty, 1);
+            dup2(tty, 2);
+            if (tty > 2) {
+                close(tty);
             }
         }
 
-        memset(&dfl_sa, 0, sizeof(dfl_sa));
-        dfl_sa.sa_handler = SIG_DFL;
-        sigemptyset(&dfl_sa.sa_mask);
-        sigaction(SIGSEGV, &dfl_sa, NULL);
-        sigaction(SIGILL,  &dfl_sa, NULL);
-        sigaction(SIGFPE,  &dfl_sa, NULL);
-        sigaction(SIGBUS,  &dfl_sa, NULL);
         signal(SIGPIPE, SIG_DFL);
-
         sigemptyset(&empty_mask);
         sigprocmask(SIG_SETMASK, &empty_mask, NULL);
 
@@ -1309,8 +1107,6 @@ static pid_t spawn_rescue_shell(struct solaris_hfsm *sm,
         execve(argv_sh[0], argv_sh, envp);
         _exit(RESCUE_EXIT_MISSING);
     }
-
-    (void)setpgid(pid, pid);
     return pid;
 }
 
@@ -1324,12 +1120,11 @@ static int handle_sub_s0_nominal(struct solaris_hfsm *sm, enum hfsm_event ev, in
     if (ev == EV_ENTER) {
         write_str(1, "[HFSM] -> SUPER_ACTIVE_CYCLE :: SUB_S0_NOMINAL\n");
         speech_emit_stage(sm, "SUB_S0_NOMINAL");
-        sm->state_enter_ms  = sm->now_ms;
-        sm->respawn_pending = 0;
+        sm->state_enter_ms = sm->now_ms;
         if (g_titan_pid <= 0) {
-            sm->last_hb_ms    = sm->now_ms;
+            sm->last_hb_ms = sm->now_ms;
             sm->hb_boot_acked = 0;
-            sm->last_seq      = 0u;
+            sm->last_seq = 0u;
             if (spawn_upper_echelon(sm, 0) < 0) {
                 sm->fault_reason = "Initial Titan fork failed";
                 sm->fault_errno  = errno;
@@ -1350,54 +1145,23 @@ static int handle_sub_s0_nominal(struct solaris_hfsm *sm, enum hfsm_event ev, in
 static int handle_sub_s1_soft_quarantine(struct solaris_hfsm *sm, enum hfsm_event ev, int arg) {
     (void)arg;
     if (ev == EV_ENTER) {
-        long backoff_ms;
-
         write_str(2, "[HFSM] -> SUPER_ACTIVE_CYCLE :: SUB_S1_SOFT_QUARANTINE\n");
         speech_emit_stage(sm, "SUB_S1_SOFT_QUARANTINE");
         sm->state_enter_ms = sm->now_ms;
         kill_titan_group(sm);
         verify_and_mount_vfs(sm->is_pid1);
-        repair_core_device_nodes(sm->is_pid1);
-        if (sm->is_pid1) {
-            unlink("/run/echelon/titan.sock");
-        }
-
+        unlink("/run/echelon/titan.sock");
         sm->last_hb_ms    = sm->now_ms;
         sm->hb_boot_acked = 0;
         sm->last_seq      = 0u;
-
-        backoff_ms = compute_s1_backoff_ms();
-        if (backoff_ms > 0L) {
-            write_str(2, "[Echelon /INIT] Quarantine cooldown (ms): ");
-            write_int(2, (int)backoff_ms);
-            write_str(2, "\n");
-            sm->respawn_pending = 1;
-            sm->respawn_at_ms   = sm->now_ms + backoff_ms;
-        } else {
-            sm->respawn_pending = 0;
-            if (spawn_upper_echelon(sm, 1) < 0) {
-                sm->fault_reason = "Stage 1 Titan respawn failed";
-                sm->fault_errno  = errno;
-                hfsm_transition(sm, SUPER_FALLBACK_LADDER, SUB_S2_DEGRADED_FLOOR);
-            }
+        if (spawn_upper_echelon(sm, 1) < 0) {
+            sm->fault_reason = "Stage 1 Titan respawn failed";
+            sm->fault_errno  = errno;
+            hfsm_transition(sm, SUPER_FALLBACK_LADDER, SUB_S2_DEGRADED_FLOOR);
         }
         return 1;
     }
     if (ev == EV_TICK) {
-        if (sm->respawn_pending) {
-            if (sm->now_ms >= sm->respawn_at_ms) {
-                sm->respawn_pending = 0;
-                sm->last_hb_ms      = sm->now_ms;
-                sm->hb_boot_acked   = 0;
-                sm->last_seq        = 0u;
-                if (spawn_upper_echelon(sm, 1) < 0) {
-                    sm->fault_reason = "Stage 1 delayed Titan respawn failed";
-                    sm->fault_errno  = errno;
-                    hfsm_transition(sm, SUPER_FALLBACK_LADDER, SUB_S2_DEGRADED_FLOOR);
-                }
-            }
-            return 1; /* Suppress deadlock timeout while cooling down */
-        }
         if (sm->hb_boot_acked && (sm->now_ms - sm->state_enter_ms) >= T_STABILITY_DECAY_MS) {
             write_str(1, "[Echelon /INIT] Titan stabilized (60s). Promoting to S0 Nominal.\n");
             crash_ring_clear();
@@ -1410,8 +1174,8 @@ static int handle_sub_s1_soft_quarantine(struct solaris_hfsm *sm, enum hfsm_even
 }
 
 static int handle_super_active_cycle(struct solaris_hfsm *sm, enum hfsm_event ev, int arg) {
+    (void)arg;
     if (ev == EV_EXIT) {
-        sm->respawn_pending = 0;
         kill_titan_group(sm);
         return 1;
     }
@@ -1421,9 +1185,6 @@ static int handle_super_active_cycle(struct solaris_hfsm *sm, enum hfsm_event ev
     }
     if (ev == EV_TICK) {
         long limit;
-        if (sm->respawn_pending) {
-            return 1;
-        }
         if (sm->hb_boot_acked && g_speech_ctx.fd < 0) {
             speech_try_connect_and_sub(sm);
         }
@@ -1454,9 +1215,7 @@ static int handle_sub_s2_degraded_floor(struct solaris_hfsm *sm, enum hfsm_event
     if (ev == EV_ENTER) {
         write_str(2, "[HFSM] -> SUPER_FALLBACK_LADDER :: SUB_S2_DEGRADED_FLOOR\n");
         speech_emit_stage(sm, "SUB_S2_DEGRADED_FLOOR");
-        sm->state_enter_ms     = sm->now_ms;
-        sm->s2_window_start_ms = sm->now_ms;
-        sm->s2_flap_count      = 0;
+        sm->state_enter_ms = sm->now_ms;
         if (sm->is_pid1) {
             bring_up_loopback();
         }
@@ -1468,35 +1227,13 @@ static int handle_sub_s2_degraded_floor(struct solaris_hfsm *sm, enum hfsm_event
         }
         return 1;
     }
-    if (ev == EV_EXIT) {
-        stop_child_clean(&g_getty_pid);
-        return 1;
-    }
     if (ev == EV_GETTY_EXIT) {
         if (arg == RESCUE_EXIT_MISSING) {
             sm->fault_reason = "Stage 2 getty binary missing";
             sm->fault_errno  = ENOENT;
             hfsm_transition(sm, SUPER_FALLBACK_LADDER, SUB_S3_RESCUE_TRAP);
-            return 1;
-        }
-        if ((sm->now_ms - sm->s2_window_start_ms) > T_S2_FLAP_WINDOW_MS) {
-            sm->s2_window_start_ms = sm->now_ms;
-            sm->s2_flap_count      = 1;
         } else {
-            sm->s2_flap_count++;
-        }
-        if (sm->s2_flap_count >= MAX_GETTY_FLAPS) {
-            write_str(2, "[Echelon /INIT] Stage 2 getty flap breaker tripped.\n");
-            sm->fault_reason = "Stage 2 getty crash-loop";
-            sm->fault_errno  = arg;
-            hfsm_transition(sm, SUPER_FALLBACK_LADDER, SUB_S3_RESCUE_TRAP);
-            return 1;
-        }
-        g_getty_pid = spawn_degraded_getty();
-        if (g_getty_pid < 0) {
-            sm->fault_reason = "Stage 2 getty respawn failed";
-            sm->fault_errno  = errno;
-            hfsm_transition(sm, SUPER_FALLBACK_LADDER, SUB_S3_RESCUE_TRAP);
+            g_getty_pid = spawn_degraded_getty();
         }
         return 1;
     }
@@ -1508,14 +1245,10 @@ static int handle_sub_s3_rescue_trap(struct solaris_hfsm *sm, enum hfsm_event ev
         write_str(2, "[HFSM] -> SUPER_FALLBACK_LADDER :: SUB_S3_RESCUE_TRAP\n");
         speech_emit_stage(sm, "SUB_S3_RESCUE_TRAP");
         sm->state_enter_ms = sm->now_ms;
-        g_rescue_pid = spawn_rescue_shell(sm, sm->fault_reason, sm->fault_errno);
+        g_rescue_pid = spawn_rescue_shell(sm->fault_reason, sm->fault_errno);
         if (g_rescue_pid < 0) {
             hfsm_transition(sm, SUPER_FALLBACK_LADDER, SUB_S4_SURVIVAL_HALT);
         }
-        return 1;
-    }
-    if (ev == EV_EXIT) {
-        stop_child_clean(&g_rescue_pid);
         return 1;
     }
     if (ev == EV_RESCUE_EXIT) {
@@ -1543,7 +1276,6 @@ static int handle_sub_s4_survival_halt(struct solaris_hfsm *sm, enum hfsm_event 
     (void)arg;
     if (ev == EV_ENTER) {
         write_str(2, "[HFSM] -> SUPER_FALLBACK_LADDER :: SUB_S4_SURVIVAL_HALT\n");
-        write_str(2, "[Echelon /INIT] Root remounted read-only. Send SIGINT to reboot or SIGTERM to poweroff.\n");
         speech_emit_stage(sm, "SUB_S4_SURVIVAL_HALT");
         sync();
         if (sm->is_pid1) {
@@ -1653,7 +1385,6 @@ static int loop_on_signal(void *ctx, unsigned int signo, int sig_code, int sig_e
     if (sm == NULL) {
         return 0;
     }
-    sm->now_ms = monotonic_ms();
 
     if (signo == (unsigned int)SIGTERM || signo == (unsigned int)SIGUSR1) {
         hfsm_dispatch(sm, EV_SHUTDOWN, 1);
@@ -1663,15 +1394,15 @@ static int loop_on_signal(void *ctx, unsigned int signo, int sig_code, int sig_e
         hfsm_dispatch(sm, EV_SHUTDOWN, 2);
         return (sm->super == SUPER_SHUTDOWN) ? 1 : 0;
     }
-    if (signo == (unsigned int)SIGHUP) {
-        write_str(1, "[Echelon /INIT] SIGHUP received: re-verifying VFS & devices.\n");
-        verify_and_mount_vfs(sm->is_pid1);
-        repair_core_device_nodes(sm->is_pid1);
-        coldplug_enumerate_devices(sm->is_pid1);
-        return 0;
-    }
     if (signo == (unsigned int)SIGUSR2) {
         hfsm_dispatch(sm, EV_TITAN_FAULT, 0);
+        return 0;
+    }
+    if (signo == (unsigned int)SIGSEGV ||
+        signo == (unsigned int)SIGILL  ||
+        signo == (unsigned int)SIGFPE  ||
+        signo == (unsigned int)SIGBUS) {
+        hfsm_dispatch(sm, EV_FATAL_SIG, (int)signo);
         return 0;
     }
     return 0;
@@ -1685,7 +1416,6 @@ static int loop_on_child_exit(void *ctx, pid_t pid, int wait_status) {
     if (sm == NULL) {
         return 0;
     }
-    sm->now_ms = monotonic_ms();
 
     code = WIFEXITED(wait_status) ? WEXITSTATUS(wait_status) : 1;
     if (pid == g_titan_pid) {
@@ -1713,7 +1443,7 @@ static void handle_titan_ipc_ready(struct solaris_hfsm *sm, unsigned int revents
         return;
     }
 
-    if ((revents & (EPOLLHUP | EPOLLERR)) != 0u) {
+    if (revents & (EPOLLHUP | EPOLLERR)) {
         hfsm_dispatch(sm, EV_TITAN_FAULT, EPIPE);
         return;
     }
@@ -1723,21 +1453,18 @@ static void handle_titan_ipc_ready(struct solaris_hfsm *sm, unsigned int revents
                                     0, 0, NULL, &fd_cap);
     if (n == (int)sizeof(hb)) {
         unsigned int expected_crc;
-        unsigned int seq_delta;
-
-        expected_crc = crc32_compute((const unsigned char *)&hb, 12u);
-        seq_delta = hb.seq - sm->last_seq;
+        expected_crc = crc32_compute((const unsigned char *)&hb, 12);
 
         if (hb.magic == ECHELON_HB_MAGIC &&
             hb.crc32 == expected_crc &&
-            seq_delta > 0u && seq_delta < 0x80000000u) {
+            hb.seq > sm->last_seq) {
             sm->last_seq = hb.seq;
-            if ((hb.flags & 1u) != 0u) {
+            if (hb.flags & 1u) {
                 sm->hb_boot_acked = 1;
             }
             hfsm_dispatch(sm, EV_HB_VALID, (int)hb.flags);
         } else {
-            write_str(2, "[Echelon /INIT] Heartbeat CRC/magic/seq corruption!\n");
+            write_str(2, "[Echelon /INIT] Heartbeat CRC/magic corruption!\n");
             hfsm_dispatch(sm, EV_TITAN_FAULT, EBADMSG);
         }
     } else if (n == 0 || (n < 0 && n != -EAGAIN && n != -EWOULDBLOCK && n != -EINTR)) {
@@ -1753,16 +1480,15 @@ static int loop_on_fd_ready(void *ctx, int fd, unsigned int revents, uint32_t ta
     if (sm == NULL) {
         return 0;
     }
-    sm->now_ms = monotonic_ms();
 
     if (tag == WATCH_TAG_TITAN_IPC) {
         handle_titan_ipc_ready(sm, revents);
     } else if (tag == WATCH_TAG_NETLINK) {
-        if ((revents & EPOLLIN) != 0u) {
+        if (revents & EPOLLIN) {
             drain_netlink_uevents();
         }
     } else if (tag == WATCH_TAG_SPEECH_BUS) {
-        if ((revents & (EPOLLIN | EPOLLHUP | EPOLLERR)) != 0u) {
+        if (revents & (EPOLLIN | EPOLLHUP | EPOLLERR)) {
             speech_drain_and_route(sm);
         }
     }
@@ -1771,7 +1497,6 @@ static int loop_on_fd_ready(void *ctx, int fd, unsigned int revents, uint32_t ta
 
 static int loop_on_tick(void *ctx) {
     struct solaris_hfsm *sm;
-
     sm = (struct solaris_hfsm *)ctx;
     if (sm == NULL) {
         return 0;
@@ -1789,25 +1514,21 @@ static int loop_on_tick(void *ctx) {
 
 int omni_solaris_main(int argc, char **argv) {
     stack_t ss;
+    struct solaris_hfsm sm;
     omni_loop_hooks_t hooks;
-    /* Only async signals belong in signalfd; sync faults use SA_ONSTACK */
-    const int watched_sigs[6] = {
-        SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGUSR1, SIGUSR2
+    const int watched_sigs[8] = {
+        SIGCHLD, SIGTERM, SIGINT, SIGUSR1, SIGUSR2, SIGSEGV, SIGILL, SIGFPE
     };
 
     (void)argc;
     (void)argv;
 
-    memset(&g_sm, 0, sizeof(g_sm));
+    memset(&sm, 0, sizeof(sm));
     memset(&g_speech_ctx, 0, sizeof(g_speech_ctx));
-    g_speech_ctx.fd     = -1;
-    g_sm.epoll_fd       = -1;
-    g_sm.sig_fd         = -1;
-    g_sm.is_pid1        = (getpid() == 1);
-    g_vfs_logged        = 0;
-    g_fatal_jmp_armed   = 0;
-    g_fatal_signo       = 0;
-    g_fatal_fault_count = 0;
+    g_speech_ctx.fd = -1;
+    sm.epoll_fd     = -1;
+    sm.sig_fd       = -1;
+    sm.is_pid1      = (getpid() == 1);
 
     umask(0022);
     signal(SIGPIPE, SIG_IGN);
@@ -1819,138 +1540,78 @@ int omni_solaris_main(int argc, char **argv) {
     ss.ss_size  = sizeof(g_alt_stack);
     ss.ss_flags = 0;
     sigaltstack(&ss, NULL);
-    install_sync_fault_handlers();
 
-    if (omni_loop_init(&g_sm.epoll_fd, &g_sm.sig_fd,
-                       watched_sigs,
-                       sizeof(watched_sigs) / sizeof(watched_sigs[0])) < 0) {
+    if (omni_loop_init(&sm.epoll_fd, &sm.sig_fd,
+                       watched_sigs, sizeof(watched_sigs) / sizeof(watched_sigs[0])) < 0) {
         write_str(2, "[Echelon /INIT] Fatal: omni_loop_init() failed\n");
-        if (g_sm.is_pid1) {
-            spawn_rescue_shell(&g_sm, "omni_loop_init() failed", errno);
-            for (;;) {
-                pause();
-            }
-        }
         return 1;
     }
 
-    /* Phase II & III: Idempotent VFS + Device Lifecycle */
-    g_sm.now_ms = monotonic_ms();
-    if (verify_and_mount_vfs(g_sm.is_pid1) < 0 && g_sm.is_pid1) {
-        g_sm.fault_reason = "Phase II VFS mount failure";
-        g_sm.fault_errno  = errno;
-        hfsm_transition(&g_sm, SUPER_FALLBACK_LADDER, SUB_S3_RESCUE_TRAP);
+    /* Phase II & III: VFS + Device Lifecycle */
+    sm.now_ms = monotonic_ms();
+    if (verify_and_mount_vfs(sm.is_pid1) < 0 && sm.is_pid1) {
+        sm.fault_reason = "Phase II VFS mount failure";
+        sm.fault_errno  = errno;
+        hfsm_transition(&sm, SUPER_FALLBACK_LADDER, SUB_S3_RESCUE_TRAP);
     } else {
-        if (g_sm.is_pid1) {
+        if (sm.is_pid1) {
             open_netlink_uevent();
-            coldplug_enumerate_devices(g_sm.is_pid1);
+            coldplug_enumerate_devices(sm.is_pid1);
             open_watchdog();
             if (g_netlink_fd >= 0) {
-                omni_loop_watch_add(g_sm.epoll_fd, g_netlink_fd,
+                omni_loop_watch_add(sm.epoll_fd, g_netlink_fd,
                                     EPOLLIN, WATCH_TAG_NETLINK);
             }
         } else {
-            write_str(1, "[Echelon /INIT] Running in non-PID 1 test mode (host mounts protected).\n");
+            write_str(1, "[Echelon /INIT] Running in non-PID 1 test mode.\n");
         }
-        hfsm_transition(&g_sm, SUPER_ACTIVE_CYCLE, SUB_S0_NOMINAL);
+        hfsm_transition(&sm, SUPER_ACTIVE_CYCLE, SUB_S0_NOMINAL);
     }
 
     memset(&hooks, 0, sizeof(hooks));
-    hooks.ctx           = &g_sm;
+    hooks.ctx           = &sm;
     hooks.on_signal     = loop_on_signal;
     hooks.on_child_exit = loop_on_child_exit;
     hooks.on_fd_ready   = loop_on_fd_ready;
     hooks.on_tick       = loop_on_tick;
 
-    /* Arm synchronous fault recovery and drive the main event pump */
-    g_fatal_jmp_armed = 1;
-    if (sigsetjmp(g_fatal_jmp, 1) != 0) {
-        g_sm.now_ms = monotonic_ms();
-        if (g_fatal_fault_count >= 2) {
-            hfsm_transition(&g_sm, SUPER_FALLBACK_LADDER, SUB_S4_SURVIVAL_HALT);
-        } else {
-            hfsm_dispatch(&g_sm, EV_FATAL_SIG, (int)g_fatal_signo);
-        }
+    if (sm.super != SUPER_SHUTDOWN) {
+        omni_loop_run(sm.epoll_fd, sm.sig_fd, POLL_TICK_MS, &hooks);
     }
-
-    while (g_sm.super != SUPER_SHUTDOWN) {
-        int loop_rc;
-        loop_rc = omni_loop_run(g_sm.epoll_fd, g_sm.sig_fd, POLL_TICK_MS, &hooks);
-        if (g_sm.super == SUPER_SHUTDOWN) {
-            break;
-        }
-        if (loop_rc < 0) {
-            if (!g_sm.is_pid1) {
-                break;
-            }
-            /* PID 1 must never exit on a transient epoll error */
-            pet_watchdog();
-            sleep_ms_brief(250L);
-        } else if (!g_sm.is_pid1) {
-            break;
-        }
-    }
-    g_fatal_jmp_armed = 0;
 
     /* Clean shutdown sequence */
     write_str(1, "[Echelon /INIT] Shutdown requested. Stopping services...\n");
 
-    speech_disconnect_clean(&g_sm);
-    stop_child_clean(&g_getty_pid);
-    stop_child_clean(&g_rescue_pid);
+    speech_disconnect_clean(&sm);
 
     if (g_titan_pid > 0) {
-        long waited;
         kill(-g_titan_pid, SIGTERM);
-        kill(g_titan_pid, SIGTERM);
-        waited = 0L;
-        while (waited < T_SHUTDOWN_GRACE_MS && g_titan_pid > 0) {
-            pid_t r;
-            r = waitpid(g_titan_pid, NULL, WNOHANG);
-            if (r == g_titan_pid || (r < 0 && errno == ECHILD)) {
-                g_titan_pid = -1;
-                break;
-            }
-            pet_watchdog();
-            sleep_ms_brief(50L);
-            waited += 50L;
-        }
-        if (g_titan_pid > 0) {
-            kill(-g_titan_pid, SIGKILL);
-            kill(g_titan_pid, SIGKILL);
-            bounded_reap_pid(&g_titan_pid, 50L);
-        }
     }
-
     if (g_titan_ipc >= 0) {
-        omni_loop_watch_del(g_sm.epoll_fd, g_titan_ipc);
+        omni_loop_watch_del(sm.epoll_fd, g_titan_ipc);
         close(g_titan_ipc);
         g_titan_ipc = -1;
     }
     if (g_netlink_fd >= 0) {
-        omni_loop_watch_del(g_sm.epoll_fd, g_netlink_fd);
+        omni_loop_watch_del(sm.epoll_fd, g_netlink_fd);
         close(g_netlink_fd);
         g_netlink_fd = -1;
     }
 
-    if (g_sm.is_pid1) {
-        unlink("/run/echelon/titan.sock");
-        unlink("/run/omnivault/speech.sock");
-    }
+    unlink("/run/echelon/titan.sock");
+    unlink("/run/omnivault/speech.sock");
 
-    omni_loop_fini(g_sm.epoll_fd, g_sm.sig_fd);
-    g_sm.epoll_fd = -1;
-    g_sm.sig_fd   = -1;
+    omni_loop_fini(sm.epoll_fd, sm.sig_fd);
+    sm.epoll_fd = -1;
+    sm.sig_fd   = -1;
 
-    if (g_sm.is_pid1) {
+    if (sm.is_pid1) {
         kill(-1, SIGTERM);
-        pet_watchdog();
-        sleep_ms_brief(1500L);
+        sleep(2);
         kill(-1, SIGKILL);
         sync();
-        disarm_and_close_watchdog();
 
-        if (g_sm.shutdown_mode == 2) {
+        if (sm.shutdown_mode == 2) {
             reboot(RB_AUTOBOOT);
         } else {
             reboot(RB_POWER_OFF);
@@ -1961,6 +1622,8 @@ int omni_solaris_main(int argc, char **argv) {
         }
     }
 
-    disarm_and_close_watchdog();
+    if (g_titan_pid > 0) {
+        waitpid(g_titan_pid, NULL, 0);
+    }
     return 0;
 }

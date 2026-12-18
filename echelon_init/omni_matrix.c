@@ -64,7 +64,7 @@ static int applet_cat(int argc, char **argv) {
 }
 
 static int applet_cp(int argc, char **argv) {
-    return runepkg_nullmatter_dispatch(NULL, "cp", argc, argv);
+    return utility_nullmatter_dispatch(NULL, "cp", argc, argv);
 }
 
 static int applet_mv(int argc, char **argv) {
@@ -76,7 +76,7 @@ static int applet_mv(int argc, char **argv) {
         return 0;
     }
     /* Fallback for cross-device move */
-    if (runepkg_nullmatter_dispatch(NULL, "cp", argc, argv) == 0) {
+    if (utility_nullmatter_dispatch(NULL, "cp", argc, argv) == 0) {
         return (utility_voidmatter_remove(NULL, argv[1]) == UTILITY_MATTER_OK) ? 0 : 1;
     }
     return 1;
