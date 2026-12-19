@@ -23,8 +23,9 @@ CXX      ?= clang++
 PREFIX   ?= /usr/local
 DESTDIR  ?=
 
-CFLAGS   = -std=c89 -Wall -Wextra -O3 -DNDEBUG -D_GNU_SOURCE -D_XOPEN_SOURCE=700 -DECHELON_STANDALONE_INIT -I.
-CXXFLAGS = -std=c++20 -Wall -Wextra -O3 -DNDEBUG -fno-exceptions -fno-rtti -DECHELON_STANDALONE_INIT -I.
+CFLAGS   = -std=c89 -Wall -Wextra -O3 -ffunction-sections -fdata-sections -DNDEBUG -D_GNU_SOURCE -D_XOPEN_SOURCE=700 -DECHELON_STANDALONE_INIT -I.
+CXXFLAGS = -std=c++20 -Wall -Wextra -O3 -ffunction-sections -fdata-sections -DNDEBUG -fno-exceptions -fno-rtti -DECHELON_STANDALONE_INIT -I.
+LDFLAGS  = -Wl,--gc-sections
 LIBS     = -lz -llzma -lzstd -pthread
 
 # --- STAGING DIRECTORY (_install/) ---
@@ -69,7 +70,7 @@ all: echelon_init
 $(SBIN_DIR)/$(TARGET_BIN): $(C_OBJS) $(CXX_OBJS)
 	@mkdir -p $(SBIN_DIR) $(BIN_DIR) $(INC_DIR)
 	@printf "$(C_CYAN)$(C_BOLD)==> Linking Echelon PID 1 & Supervisor binary ($(SBIN_DIR)/$(TARGET_BIN))...$(C_RESET)\n"
-	@$(CXX) $(CXXFLAGS) $(C_OBJS) $(CXX_OBJS) $(LIBS) -o $@
+	@$(CXX) $(CXXFLAGS) $(LDFLAGS) $(C_OBJS) $(CXX_OBJS) $(LIBS) -o $@
 	@cd $(BIN_DIR) && ln -sf ../sbin/init echelon_init
 	@cp -f *.h $(INC_DIR)/ 2>/dev/null || true
 

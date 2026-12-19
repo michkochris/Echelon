@@ -6,7 +6,8 @@
  * - Layer Tier:  Tier 2 (Internal ABI Bridge)
  * - Language:    ANSI C89 / C++20 Compatible
  * - Description: Declares flat extern "C" bindings connecting C89 dispatch,
- *                Echelon init, and the dual-pipeline binary autocomplete engine.
+ *                Echelon init, dual-pipeline binary autocomplete engine, and
+ *                Horizon multi-protocol networking lifecycle.
  *
  * Author / Maintainer: Christopher Michael Michko <michkochris@gmail.com> & Gemini AI Architect
  * License: GNU General Public License v3.0 (GPLv3)
@@ -17,6 +18,10 @@
 
 #ifndef OMNI_BRIDGE_H
 #define OMNI_BRIDGE_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -54,6 +59,65 @@ int omni_index_complete(const char *prefix, omni_complete_cb cb, void *ctx);
 int omni_completion_query_bins(const char *prefix, omni_complete_cb cb, void *ctx);
 int omni_completion_query_paths(const char *partial, omni_complete_cb cb, void *ctx);
 void omni_completion_set_callback(omni_complete_cb cb, void *ctx, unsigned char kind);
+
+/* Horizon Multi-Protocol Streaming FFI Boundary */
+/* Opaque session handle for multi-protocol horizon streaming */
+typedef struct horizon_session horizon_session_t;
+
+/* Protocol selection and auto-negotiation */
+typedef enum {
+    HZN_PROTO_AUTO = 0,
+    HZN_PROTO_HTTP1_1 = 1,
+    HZN_PROTO_HTTP2 = 2,
+    HZN_PROTO_HTTP3 = 3
+} horizon_proto_t;
+
+/* Status and error codes */
+typedef enum {
+    HZN_OK = 0,
+    HZN_ERR_INVALID_ARG = -1,
+    HZN_ERR_OUT_OF_MEMORY = -2,
+    HZN_ERR_SOCKET = -3,
+    HZN_ERR_TIMEOUT = -4,
+    HZN_ERR_TLS = -5,
+    HZN_ERR_PROTOCOL = -6,
+    HZN_ERR_UNSUPPORTED_PROTO = -7,
+    HZN_ERR_CANCELLED = -8
+} horizon_status_t;
+
+/* Structured header pair */
+typedef struct {
+    const char *name;
+    const char *value;
+} horizon_header_t;
+
+/* Callbacks */
+typedef int (*horizon_header_fn)(const char *name, const char *value, void *user_data);
+typedef size_t (*horizon_data_sink_fn)(const uint8_t *data, size_t len, void *user_data);
+
+/* Request configuration */
+typedef struct {
+    const char *url;
+    const char *method; /* "GET", "POST", etc. */
+    horizon_proto_t preferred_proto;
+    int timeout_ms;
+    bool follow_redirects;
+} horizon_req_t;
+
+/* Core Horizon FFI lifecycle API */
+horizon_session_t *horizon_session_create(void);
+void horizon_session_destroy(horizon_session_t *session);
+
+horizon_status_t horizon_session_submit(
+    horizon_session_t *session,
+    const horizon_req_t *req,
+    horizon_header_fn header_cb,
+    horizon_data_sink_fn data_sink_cb,
+    void *user_data
+);
+
+horizon_status_t horizon_session_run(horizon_session_t *session);
+void horizon_session_cancel(horizon_session_t *session);
 
 #ifdef __cplusplus
 }
