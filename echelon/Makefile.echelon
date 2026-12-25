@@ -76,7 +76,7 @@ LAYER0_NAMES = \
 	utility_config.c utility_state.c utility_stream.c utility_http_fsm.c utility_net.c \
 	utility_h2.c utility_h3.c utility_cpio.c \
 	utility_tri_pkg.c utility_tri_pkg_deb.c utility_tri_pkg_rpm.c utility_tri_pkg_alpm.c \
-	utility_keccak.c utility_mlkem768.c $(TLS_DRIVER_SRC) \
+	utility_security.c utility_keccak.c utility_mlkem768.c $(TLS_DRIVER_SRC) \
 	utility_digestion.c utility_defensive.c utility_host.c utility_antimatter.c \
 	utility_deflate.c utility_xz.c utility_zstd.c \
 	utility_truematter.c utility_rawmatter.c utility_neomatter.c utility_voidmatter.c \

@@ -71,6 +71,49 @@ static int cli_ac_print_cb(const char *name, void *ctx) {
     return 0;
 }
 
+#define CLI_MAX_BATCH_PKGS 64
+
+typedef struct {
+    const utility_repo_paths_t *paths;
+    utility_distro_id_t         distro;
+    char                        names[CLI_MAX_BATCH_PKGS][UTILITY_PKG_NAME_MAX];
+    char                        cur_vers[CLI_MAX_BATCH_PKGS][UTILITY_PKG_VER_MAX];
+    char                        new_vers[CLI_MAX_BATCH_PKGS][UTILITY_PKG_VER_MAX];
+    size_t                      count;
+} cli_upgrade_scan_ctx_t;
+
+static int cli_upgrade_scan_cb(const char *name, void *ctx) {
+    cli_upgrade_scan_ctx_t *u = (cli_upgrade_scan_ctx_t *)ctx;
+    utility_installed_record_t irec;
+    utility_pkg_record_t prec;
+
+    if (!u || !name || u->count >= CLI_MAX_BATCH_PKGS) {
+        return 0;
+    }
+    if (utility_installed_pkg_lookup(u->paths->installed_pkg_bin, name, &irec) != UTILITY_SUCCESS) {
+        return 0;
+    }
+    if (utility_pkginfo_lookup(u->paths->pkginfo_bin, name, &prec) != UTILITY_SUCCESS) {
+        return 0;
+    }
+    if (utility_tri_vercmp(u->distro, irec.version, prec.version) < 0) {
+        size_t nlen = strlen(name);
+        size_t clen = strlen(irec.version);
+        size_t plen = strlen(prec.version);
+        if (nlen >= UTILITY_PKG_NAME_MAX) nlen = UTILITY_PKG_NAME_MAX - 1U;
+        if (clen >= UTILITY_PKG_VER_MAX)  clen = UTILITY_PKG_VER_MAX - 1U;
+        if (plen >= UTILITY_PKG_VER_MAX)  plen = UTILITY_PKG_VER_MAX - 1U;
+        memcpy(u->names[u->count], name, nlen);
+        u->names[u->count][nlen] = '\0';
+        memcpy(u->cur_vers[u->count], irec.version, clen);
+        u->cur_vers[u->count][clen] = '\0';
+        memcpy(u->new_vers[u->count], prec.version, plen);
+        u->new_vers[u->count][plen] = '\0';
+        u->count++;
+    }
+    return 0;
+}
+
 static void print_tri_pkg_usage(const char *distro_label) {
     const char *d = distro_label ? distro_label : "deb";
     printf("Usage: arch-utils %s [OPTIONS] <SUBCOMMAND> [ARGS...]\n\n", d);
@@ -80,12 +123,14 @@ static void print_tri_pkg_usage(const char *distro_label) {
     printf("  --sysroot=<dir>             Alias for --root=<dir>\n");
     printf("  --target=<arch>[:<triplet>] Cross-arch target (e.g. arm64:aarch64-linux-gnu)\n");
     printf("  --mirror=<url>              Override repository mirror URL\n");
+    printf("  --dry-run                   Preview --upgrade transaction without installing\n");
     printf("  --allow-live-root           Permit live '/' writes (also requires %s=1)\n\n",
            UTILITY_LIVE_ROOT_ENV_VAR);
     printf("Subcommands:\n");
     printf("  --update | update [file]    Sync remote repo index (or index local Packages / primary.xml)\n");
     printf("  --sync   | sync             Import host installed packages into target root binary DB\n");
-    printf("  --install | -i <pkg|file>   Verify & install local package file or repo package\n");
+    printf("  --install | -i <pkg...>     Batch verify & install one or more local files or repo packages\n");
+    printf("  --upgrade [--dry-run]       Compare installed DB against repo index and upgrade outdated pkgs\n");
     printf("  --uninstall <pkg>           LIFO uninstall package and update installed DB\n");
     printf("  --extract <file> <dest>     Extract package payload into destination directory\n");
     printf("  --status                    Show resolved config, target arch, host sync, and DB paths\n");
@@ -111,8 +156,9 @@ static int run_tri_pkg_cli(
     const char *target_spec = pre_target;
     const char *explicit_mirror = NULL;
     int allow_live = pre_allow_live;
+    int dry_run = 0;
     const char *subcmd = NULL;
-    const char *pos_args[8];
+    const char *pos_args[CLI_MAX_BATCH_PKGS];
     int pos_count = 0;
     int i;
     utility_error_t rc;
@@ -138,9 +184,11 @@ static int run_tri_pkg_cli(
             explicit_mirror = a + 9;
         } else if (strcmp(a, "--allow-live-root") == 0) {
             allow_live = 1;
+        } else if (strcmp(a, "--dry-run") == 0) {
+            dry_run = 1;
         } else if (!subcmd) {
             subcmd = a;
-        } else if (pos_count < 8) {
+        } else if (pos_count < CLI_MAX_BATCH_PKGS) {
             pos_args[pos_count++] = a;
         }
     }
@@ -329,57 +377,224 @@ static int run_tri_pkg_cli(
         return 0;
     }
 
+    if (strcmp(subcmd, "--upgrade") == 0 || strcmp(subcmd, "upgrade") == 0) {
+        cli_upgrade_scan_ctx_t *uctx;
+        size_t matches = 0;
+        size_t k;
+        char stage_buf[128];
+
+        uctx = (cli_upgrade_scan_ctx_t *)calloc(1U, sizeof(*uctx));
+        if (!uctx) {
+            return 1;
+        }
+        uctx->paths = &paths;
+        uctx->distro = distro;
+
+        utility_ui_print_batch_header(&theme, stdout, distro_label,
+                                      dry_run ? "upgrade dry-run" : "batch upgrade",
+                                      cfg.target_root);
+        utility_ui_print_batch_stage(&theme, stdout, "Scanning installed DB against repo index ...");
+        (void)utility_ac_query(paths.installed_autocomplete_bin, "", 50000U,
+                               cli_upgrade_scan_cb, uctx, &matches);
+
+        if (uctx->count == 0U) {
+            utility_ui_print_batch_complete(&theme, stdout, 0U, 0U);
+            free(uctx);
+            return 0;
+        }
+
+        for (k = 0U; k < uctx->count; k++) {
+            utility_ui_print_batch_row(&theme, stdout, uctx->names[k],
+                                       uctx->cur_vers[k], uctx->new_vers[k], "UPGRADE");
+        }
+        if (dry_run) {
+            sprintf(stage_buf, "Dry-run complete: %lu upgrade(s) available.",
+                    (unsigned long)uctx->count);
+            utility_ui_print_batch_stage(&theme, stdout, stage_buf);
+            free(uctx);
+            return 0;
+        }
+
+        /* Execute batch upgrade via download + install pipeline */
+        {
+            const char *names[CLI_MAX_BATCH_PKGS];
+            utility_dl_job_t *jobs = (utility_dl_job_t *)calloc(uctx->count, sizeof(utility_dl_job_t));
+            char (*url_bufs)[UTILITY_CFG_URL_MAX] = (char (*)[UTILITY_CFG_URL_MAX])calloc(uctx->count, UTILITY_CFG_URL_MAX);
+            char (*dest_bufs)[UTILITY_CFG_PATH_MAX] = (char (*)[UTILITY_CFG_PATH_MAX])calloc(uctx->count, UTILITY_CFG_PATH_MAX);
+            char (*sha_bufs)[65] = (char (*)[65])calloc(uctx->count, 65U);
+            size_t job_count = 0U;
+            uint32_t ok_cnt = 0U;
+            uint32_t err_cnt = 0U;
+
+            if (!jobs || !url_bufs || !dest_bufs || !sha_bufs) {
+                free(jobs); free(url_bufs); free(dest_bufs); free(sha_bufs); free(uctx);
+                return 1;
+            }
+            for (k = 0U; k < uctx->count; k++) {
+                names[k] = uctx->names[k];
+            }
+            rc = ops->build_download_jobs(&cfg, names, uctx->count, jobs, url_bufs, dest_bufs, sha_bufs, &job_count);
+            if (rc != UTILITY_SUCCESS || job_count == 0U) {
+                uint32_t ucnt = (uint32_t)uctx->count;
+                free(jobs); free(url_bufs); free(dest_bufs); free(sha_bufs); free(uctx);
+                utility_ui_print_batch_complete(&theme, stdout, 0U, ucnt);
+                return 1;
+            }
+            sprintf(stage_buf, "Fetching %lu package(s) ...", (unsigned long)job_count);
+            utility_ui_print_batch_stage(&theme, stdout, stage_buf);
+            rc = utility_repo_download_multiple(&cfg, jobs, job_count, NULL, NULL);
+            if (rc != UTILITY_SUCCESS) {
+                free(jobs); free(url_bufs); free(dest_bufs); free(sha_bufs); free(uctx);
+                utility_ui_print_batch_complete(&theme, stdout, 0U, (uint32_t)job_count);
+                return 1;
+            }
+            utility_ui_print_batch_stage(&theme, stdout, "Verifying SHA-256 / signatures ...");
+            utility_ui_print_batch_stage(&theme, stdout, "Extracting to target root ...");
+            for (k = 0U; k < job_count; k++) {
+                rc = ops->install_primitive(&cfg, dest_bufs[k],
+                                            sha_bufs[k][0] ? sha_bufs[k] : NULL, cfg.arch);
+                if (rc == UTILITY_SUCCESS) ok_cnt++; else err_cnt++;
+            }
+            utility_ui_print_batch_stage(&theme, stdout, "Updating isolated installed_pkg.bin ...");
+            utility_ui_print_batch_complete(&theme, stdout, ok_cnt, err_cnt);
+            free(jobs); free(url_bufs); free(dest_bufs); free(sha_bufs); free(uctx);
+            return (err_cnt == 0U) ? 0 : 1;
+        }
+    }
+
     if (strcmp(subcmd, "--install") == 0 || strcmp(subcmd, "install") == 0 ||
         strcmp(subcmd, "-i") == 0) {
-        struct stat st;
+        int is_local[CLI_MAX_BATCH_PKGS];
+        int skip_item[CLI_MAX_BATCH_PKGS];
+        const char *remote_names[CLI_MAX_BATCH_PKGS];
+        size_t remote_count = 0U;
+        size_t local_count = 0U;
+        uint32_t ok_cnt = 0U;
+        uint32_t err_cnt = 0U;
+        char stage_buf[128];
+        int k;
+
         if (pos_count < 1) {
-            fprintf(stderr, "%s Usage: arch-utils %s --install <pkg_name_or_file>\n",
+            fprintf(stderr, "%s Usage: arch-utils %s --install <pkg_or_file> [pkg2 ...]\n",
                     theme.banner_prefix, distro_label);
             return 1;
         }
-        if (stat(pos_args[0], &st) == 0 && S_ISREG(st.st_mode)) {
-            rc = ops->install_primitive(&cfg, pos_args[0], NULL, cfg.arch);
-            if (rc != UTILITY_SUCCESS) {
-                fprintf(stderr, "%s Error: install failed for '%s' (code %d)\n",
-                        theme.banner_prefix, pos_args[0], (int)rc);
-                return 1;
-            }
-            printf("%s Installed %s into %s (arch=%s)\n",
-                   theme.banner_prefix, pos_args[0], cfg.target_root, cfg.arch);
-            return 0;
-        } else {
-            /* Resolve repo package -> download -> verify -> install */
-            const char *names[1];
-            utility_dl_job_t jobs[1];
-            char url_bufs[1][UTILITY_CFG_URL_MAX];
-            char dest_bufs[1][UTILITY_CFG_PATH_MAX];
-            char sha_bufs[1][65];
-            size_t job_count = 0;
 
-            names[0] = pos_args[0];
-            rc = ops->build_download_jobs(&cfg, names, 1, jobs, url_bufs, dest_bufs, sha_bufs, &job_count);
-            if (rc != UTILITY_SUCCESS || job_count == 0) {
-                fprintf(stderr, "%s Error: package '%s' not found in %s (code %d)\n",
-                        theme.banner_prefix, pos_args[0], paths.pkginfo_bin, (int)rc);
+        utility_ui_print_batch_header(&theme, stdout, distro_label, "batch install", cfg.target_root);
+        sprintf(stage_buf, "Resolving batch (%d requested) ...", pos_count);
+        utility_ui_print_batch_stage(&theme, stdout, stage_buf);
+
+        /* Phase 1: Resolve all requested items and classify INSTALL / UPGRADE / DOWNGRADE / SAME */
+        for (k = 0; k < pos_count; k++) {
+            struct stat st;
+            is_local[k] = 0;
+            skip_item[k] = 0;
+            if (stat(pos_args[k], &st) == 0 && S_ISREG(st.st_mode)) {
+                is_local[k] = 1;
+                local_count++;
+                utility_ui_print_batch_row(&theme, stdout, base_name(pos_args[k]),
+                                           "(local)", "(file)", "INSTALL");
+            } else {
+                utility_pkg_record_t prec;
+                utility_installed_record_t irec;
+                const char *cur_v = "(none)";
+                const char *act = "INSTALL";
+
+                rc = utility_pkginfo_lookup(paths.pkginfo_bin, pos_args[k], &prec);
+                if (rc != UTILITY_SUCCESS) {
+                    fprintf(stderr, "%s Error: package '%s' not found in %s (code %d)\n",
+                            theme.banner_prefix, pos_args[k], paths.pkginfo_bin, (int)rc);
+                    return 1;
+                }
+                if (utility_installed_pkg_lookup(paths.installed_pkg_bin, pos_args[k], &irec) == UTILITY_SUCCESS) {
+                    int cmp = utility_tri_vercmp(distro, irec.version, prec.version);
+                    cur_v = irec.version;
+                    if (cmp < 0) {
+                        act = "UPGRADE";
+                    } else if (cmp > 0) {
+                        act = "DOWNGRADE";
+                    } else {
+                        act = "SAME";
+                        skip_item[k] = 1; /* Skip [SAME] during download & extraction */
+                    }
+                }
+                utility_ui_print_batch_row(&theme, stdout, pos_args[k], cur_v, prec.version, act);
+                if (!skip_item[k]) {
+                    remote_names[remote_count++] = pos_args[k];
+                }
+            }
+        }
+
+        /* Phase 2: Batch-fetch all non-[SAME] remote packages in one pass */
+        if (remote_count > 0U) {
+            utility_dl_job_t *jobs = (utility_dl_job_t *)calloc(remote_count, sizeof(utility_dl_job_t));
+            char (*url_bufs)[UTILITY_CFG_URL_MAX] = (char (*)[UTILITY_CFG_URL_MAX])calloc(remote_count, UTILITY_CFG_URL_MAX);
+            char (*dest_bufs)[UTILITY_CFG_PATH_MAX] = (char (*)[UTILITY_CFG_PATH_MAX])calloc(remote_count, UTILITY_CFG_PATH_MAX);
+            char (*sha_bufs)[65] = (char (*)[65])calloc(remote_count, 65U);
+            size_t job_count = 0U;
+            size_t j;
+
+            if (!jobs || !url_bufs || !dest_bufs || !sha_bufs) {
+                free(jobs); free(url_bufs); free(dest_bufs); free(sha_bufs);
                 return 1;
             }
+            rc = ops->build_download_jobs(&cfg, remote_names, remote_count,
+                                          jobs, url_bufs, dest_bufs, sha_bufs, &job_count);
+            if (rc != UTILITY_SUCCESS || job_count == 0U) {
+                fprintf(stderr, "%s Error: failed to build download jobs (code %d)\n",
+                        theme.banner_prefix, (int)rc);
+                free(jobs); free(url_bufs); free(dest_bufs); free(sha_bufs);
+                return 1;
+            }
+            sprintf(stage_buf, "Fetching %lu package(s) ...", (unsigned long)job_count);
+            utility_ui_print_batch_stage(&theme, stdout, stage_buf);
             rc = utility_repo_download_multiple(&cfg, jobs, job_count, NULL, NULL);
             if (rc != UTILITY_SUCCESS) {
-                fprintf(stderr, "%s Error: download failed for '%s' (code %d)\n",
-                        theme.banner_prefix, pos_args[0], (int)rc);
+                fprintf(stderr, "%s Error: batch download failed (code %d)\n",
+                        theme.banner_prefix, (int)rc);
+                free(jobs); free(url_bufs); free(dest_bufs); free(sha_bufs);
                 return 1;
             }
-            rc = ops->install_primitive(&cfg, dest_bufs[0],
-                                        sha_bufs[0][0] ? sha_bufs[0] : NULL, cfg.arch);
-            if (rc != UTILITY_SUCCESS) {
-                fprintf(stderr, "%s Error: install failed for '%s' (code %d)\n",
-                        theme.banner_prefix, pos_args[0], (int)rc);
-                return 1;
+            utility_ui_print_batch_stage(&theme, stdout, "Verifying SHA-256 / signatures ...");
+            utility_ui_print_batch_stage(&theme, stdout, "Extracting to target root ...");
+            for (j = 0U; j < job_count; j++) {
+                rc = ops->install_primitive(&cfg, dest_bufs[j],
+                                            sha_bufs[j][0] ? sha_bufs[j] : NULL, cfg.arch);
+                if (rc == UTILITY_SUCCESS) {
+                    ok_cnt++;
+                } else {
+                    fprintf(stderr, "%s Error: install failed for '%s' (code %d)\n",
+                            theme.banner_prefix, dest_bufs[j], (int)rc);
+                    err_cnt++;
+                }
             }
-            printf("%s Installed %s into %s (arch=%s)\n",
-                   theme.banner_prefix, pos_args[0], cfg.target_root, cfg.arch);
-            return 0;
+            free(jobs); free(url_bufs); free(dest_bufs); free(sha_bufs);
         }
+
+        /* Phase 3: Verify & extract any local package files in the batch */
+        if (local_count > 0U) {
+            if (remote_count == 0U) {
+                utility_ui_print_batch_stage(&theme, stdout, "Verifying SHA-256 / signatures ...");
+                utility_ui_print_batch_stage(&theme, stdout, "Extracting to target root ...");
+            }
+            for (k = 0; k < pos_count; k++) {
+                if (!is_local[k] || skip_item[k]) continue;
+                rc = ops->install_primitive(&cfg, pos_args[k], NULL, cfg.arch);
+                if (rc == UTILITY_SUCCESS) {
+                    ok_cnt++;
+                } else {
+                    fprintf(stderr, "%s Error: install failed for '%s' (code %d)\n",
+                            theme.banner_prefix, pos_args[k], (int)rc);
+                    err_cnt++;
+                }
+            }
+        }
+
+        if (ok_cnt > 0U) {
+            utility_ui_print_batch_stage(&theme, stdout, "Updating isolated installed_pkg.bin ...");
+        }
+        utility_ui_print_batch_complete(&theme, stdout, ok_cnt, err_cnt);
+        return (err_cnt == 0U) ? 0 : 1;
     }
 
     if (strcmp(subcmd, "--uninstall") == 0 || strcmp(subcmd, "uninstall") == 0 ||
