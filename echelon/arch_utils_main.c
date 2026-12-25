@@ -83,11 +83,12 @@ static void print_tri_pkg_usage(const char *distro_label) {
     printf("  --allow-live-root           Permit live '/' writes (also requires %s=1)\n\n",
            UTILITY_LIVE_ROOT_ENV_VAR);
     printf("Subcommands:\n");
-    printf("  sync | update [file]        Sync repo index (or index local Packages / primary.xml)\n");
-    printf("  install | -i <pkg|file>     Verify & install local package file or repo package\n");
-    printf("  uninstall <pkg>             LIFO uninstall package and update installed DB\n");
-    printf("  extract <file> <dest>       Extract package payload into destination directory\n");
-    printf("  status                      Show resolved config, target arch, and DB paths\n");
+    printf("  --update | update [file]    Sync remote repo index (or index local Packages / primary.xml)\n");
+    printf("  --sync   | sync             Import host installed packages into target root binary DB\n");
+    printf("  --install | -i <pkg|file>   Verify & install local package file or repo package\n");
+    printf("  --uninstall <pkg>           LIFO uninstall package and update installed DB\n");
+    printf("  --extract <file> <dest>     Extract package payload into destination directory\n");
+    printf("  --status                    Show resolved config, target arch, host sync, and DB paths\n");
 }
 
 static int run_tri_pkg_cli(
@@ -216,14 +217,41 @@ static int run_tri_pkg_cli(
         printf("%s Distro:      %s (%s)\n", theme.banner_prefix, distro_label, ops->name);
         printf("%s Target Arch: %s\n", theme.banner_prefix, cfg.target_arch);
         printf("%s Target Root: %s\n", theme.banner_prefix, cfg.target_root);
+        printf("%s Host Sync:   %s\n", theme.banner_prefix,
+               utility_tri_cfg_host_sync_enabled(&cfg, distro) ? "yes" : "no");
         printf("%s Distro DB:   %s\n", theme.banner_prefix, paths.base_dir);
         printf("%s Repo Index:  %s\n", theme.banner_prefix, paths.pkginfo_bin);
         printf("%s Installed:   %s\n", theme.banner_prefix, paths.installed_pkg_bin);
         return 0;
     }
 
-    if (strcmp(subcmd, "--sync") == 0 || strcmp(subcmd, "sync") == 0 ||
-        strcmp(subcmd, "--update") == 0 || strcmp(subcmd, "update") == 0) {
+    if (strcmp(subcmd, "--sync") == 0 || strcmp(subcmd, "sync") == 0) {
+        uint32_t pkg_count = 0;
+        int is_live_root = (strcmp(cfg.target_root, "/") == 0) ? 1 : 0;
+
+        if (is_live_root && !utility_tri_cfg_host_sync_enabled(&cfg, distro)) {
+            printf("%s %s host sync disabled (*_host=no) for live root '/'.\n",
+                   theme.banner_prefix, distro_label);
+            return 0;
+        }
+        if (!ops->sync_host) {
+            fprintf(stderr, "%s Error: %s host sync not implemented\n",
+                    theme.banner_prefix, distro_label);
+            return 1;
+        }
+        rc = ops->sync_host(&cfg, &pkg_count);
+        if (rc != UTILITY_SUCCESS) {
+            fprintf(stderr, "%s Error: %s host sync failed (code %d)\n",
+                    theme.banner_prefix, distro_label, (int)rc);
+            return 1;
+        }
+        printf("%s Synced %lu host %s package(s) into %s\n",
+               theme.banner_prefix, (unsigned long)pkg_count, distro_label,
+               paths.installed_pkg_bin);
+        return 0;
+    }
+
+    if (strcmp(subcmd, "--update") == 0 || strcmp(subcmd, "update") == 0) {
         uint32_t pkg_count = 0;
         cli_progress_ctx_t pctx;
 
@@ -249,7 +277,7 @@ static int run_tri_pkg_cli(
         }
 
         if (rc != UTILITY_SUCCESS) {
-            fprintf(stderr, "%s Error: %s sync failed (code %d)\n",
+            fprintf(stderr, "%s Error: %s update failed (code %d)\n",
                     theme.banner_prefix, distro_label, (int)rc);
             return 1;
         }
